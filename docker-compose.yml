@@ -1,0 +1,60 @@
+services:
+  netwatch:
+    image: ghcr.io/reza-t/net-watch:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netwatch
+    restart: unless-stopped
+    depends_on:
+      - nmap-runner
+    ports:
+      # Bind to localhost by default; set BIND_ADDR=0.0.0.0:8080 (or NAS LAN IP) in .env for LAN access
+      - "${BIND_ADDR:-127.0.0.1:8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Inside the container, listen on all container interfaces; host exposure is controlled by ports above
+      BIND_ADDR: "0.0.0.0:8080"
+      DB_PATH: "/data/netwatch.db"
+      # Pre-wired to the bundled Nmap + TLS/HTTP Security Runner container
+      EXTERNAL_SCANNER_URL: "${EXTERNAL_SCANNER_URL:-http://nmap-runner:8090/scan}"
+      EXTERNAL_SCANNER_TOKEN: "${EXTERNAL_SCANNER_TOKEN:-netwatch-local-runner-token}"
+    extra_hosts:
+      # Allows reaching an existing AdGuard Home running on the Docker host/NAS if needed
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - netwatch_data:/data
+      # Optional: mount a local config.yaml if you prefer YAML over .env
+      # - ./config.yaml:/app/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Bundled Nmap + TLS/HTTP Security Audit + LAN Discovery API runner
+  nmap-runner:
+    image: ghcr.io/reza-t/net-watch-nmap-runner:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.nmap-runner
+    container_name: netwatch-nmap-runner
+    restart: unless-stopped
+    environment:
+      NMAP_RUNNER_BIND_ADDR: "0.0.0.0:8090"
+      RUNNER_LABEL: "docker-nmap"
+      SCANNER_TOKEN: "${EXTERNAL_SCANNER_TOKEN:-netwatch-local-runner-token}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  netwatch_data:

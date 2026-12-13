@@ -1,0 +1,20 @@
+# Compiled binaries
+netwatch
+netwatch-*
+*.exe
+
+# Local data and SQLite databases
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration & secrets
+.env
+config.yaml
+
+# Packet captures
+*.pcap
+*.pcapng
+*.cap
+*.eth

@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NetWatch — Home Network Exposure &amp; Tracker Audit</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">NW</div>
+      <div>
+        <h1>NetWatch</h1>
+        <p class="subtitle">Self-Hosted Home Exposure &amp; Tracker Audit</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Main navigation">
+      <button class="tab active" data-view="overview" role="tab" aria-selected="true">Overview</button>
+      <button class="tab" data-view="exposure" role="tab" aria-selected="false">Exposure</button>
+      <button class="tab" data-view="trackers" role="tab" aria-selected="false">Trackers &amp; Devices</button>
+      <button class="tab" data-view="pcap" role="tab" aria-selected="false">PCAP Check</button>
+    </nav>
+    <div class="header-status" id="header-status" style="display:flex;gap:8px;flex-wrap:wrap">
+      <span class="pill pill-info" id="tools-pill">Tools: Built-in Go</span>
+      <span class="pill pill-muted" id="adguard-pill">AdGuard: checking…</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- OVERVIEW VIEW -->
+    <section id="view-overview" class="view active">
+      <div class="grid two-col posture-grid">
+        <article class="card posture-hero" id="overview-posture-hero"></article>
+        <article class="card">
+          <div class="card-header">
+            <h2>Automated Analysis &amp; Recommendations</h2>
+            <span class="pill pill-info" id="overview-engine-pill">Built-in Go Fingerprinter</span>
+          </div>
+          <div id="overview-insights" class="stack-sm"></div>
+        </article>
+      </div>
+
+      <div class="grid stats-grid" id="overview-cards"></div>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Public IP &amp; DS-Lite / CGNAT Status</h2>
+            <button class="btn btn-sm" id="overview-run-scan-btn">Run Exposure Audit</button>
+          </div>
+          <div id="overview-ip-details" class="stack-sm"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Latest Port Diffs</h2>
+            <span class="muted" id="overview-scan-meta"></span>
+          </div>
+          <div id="overview-diffs"></div>
+        </article>
+      </div>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Top Noisy LAN Devices (24h)</h2>
+            <button class="btn btn-sm btn-ghost" data-jump="trackers">Explore Devices →</button>
+          </div>
+          <div id="overview-devices"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Top Tracker Categories &amp; Recent PCAPs</h2>
+            <button class="btn btn-sm btn-ghost" data-jump="pcap">Inspect PCAP →</button>
+          </div>
+          <div id="overview-categories" class="stack-sm"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- EXPOSURE VIEW -->
+    <section id="view-exposure" class="view">
+      <article class="card callout" id="exposure-perspective-banner"></article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>Run Exposure Scan</h2>
+          <div class="actions" id="port-presets">
+            <button type="button" class="btn btn-sm btn-ghost" data-ports="22,53,80,443,445,548,3389,5000,8080,8443">Home Common</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-ports="80,443,3000,5000,5001,8080,8443,9000">Web &amp; Admin</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-ports="1883,5000,5353,8080,8123,8888">IoT &amp; Smart Home</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-ports="21,22,23,139,445,3306,3389,5432,5900,6379,27017">Databases &amp; Remote</button>
+          </div>
+        </div>
+        <form id="exposure-scan-form" class="form-row">
+          <label class="field">
+            <span>TCP Ports (comma-separated)</span>
+            <input type="text" id="scan-ports-input" placeholder="22,53,80,443,445,548,3389,5000,8080,8443" />
+          </label>
+          <label class="field">
+            <span>LAN Gateway / Router (optional)</span>
+            <input type="text" id="scan-gateway-input" placeholder="fritz.box or 192.168.178.1" />
+          </label>
+          <label class="field field-sm">
+            <span>Perspective</span>
+            <select id="scan-mode-select">
+              <option value="auto">Auto</option>
+              <option value="lan">LAN Internal</option>
+              <option value="external">External Runner</option>
+            </select>
+          </label>
+          <div class="field field-btn">
+            <button type="submit" class="btn btn-primary" id="run-scan-btn">Run Scan Now</button>
+          </div>
+        </form>
+      </article>
+
+      <article class="card" id="exposure-analysis-strip"></article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>LAN Device Discovery (Nmap)</h2>
+          <span class="muted" id="discover-status-meta">Spot devices bypassing AdGuard Home</span>
+        </div>
+        <form id="lan-discover-form" class="form-row">
+          <label class="field">
+            <span>Private LAN Subnet (CIDR)</span>
+            <input type="text" id="discover-cidr-input" placeholder="192.168.178.0/24" />
+          </label>
+          <div class="field field-btn">
+            <button type="submit" class="btn" id="discover-lan-btn">Discover LAN Hosts</button>
+          </div>
+        </form>
+        <div class="table-wrap" id="discover-hosts-table" style="margin-top:10px"></div>
+      </article>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Port Findings</h2>
+            <span class="muted" id="exposure-selected-meta"></span>
+          </div>
+          <div class="table-wrap" id="exposure-findings-table"></div>
+        </article>
+
+        <div class="stack">
+          <article class="card">
+            <div class="card-header">
+              <h2>Diff vs Previous Scan</h2>
+            </div>
+            <div id="exposure-diffs-panel"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Scan History</h2>
+            </div>
+            <div class="table-wrap" id="exposure-history-table"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRACKERS & DEVICES VIEW -->
+    <section id="view-trackers" class="view">
+      <article class="card">
+        <div class="card-header">
+          <h2>Tracker &amp; AdGuard Home Controls</h2>
+          <div class="actions">
+            <button class="btn btn-sm" id="sync-adguard-btn">Sync AdGuard Now</button>
+            <button class="btn btn-sm btn-ghost" id="toggle-rules-btn">Manage Tracker Rules</button>
+          </div>
+        </div>
+        <div class="filters-row">
+          <label class="field">
+            <span>Device / Client</span>
+            <select id="filter-client">
+              <option value="">All LAN Devices</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <select id="filter-category">
+              <option value="all">All Categories</option>
+              <option value="ads">ads</option>
+              <option value="analytics">analytics</option>
+              <option value="smart-tv-telemetry">smart-tv-telemetry</option>
+              <option value="social-graph">social-graph</option>
+              <option value="dns-bypass-canary">dns-bypass-canary</option>
+              <option value="unclassified">unclassified</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Status</span>
+            <select id="filter-status">
+              <option value="all">All Queries</option>
+              <option value="blocked">Blocked Only</option>
+              <option value="allowed">Allowed Only</option>
+              <option value="doh_bypass">DoH / Bypass Suspects</option>
+            </select>
+          </label>
+          <label class="field field-sm">
+            <span>Window</span>
+            <select id="filter-window">
+              <option value="1h">1h</option>
+              <option value="6h">6h</option>
+              <option value="24h" selected>24h</option>
+              <option value="7d">7d</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Search Domain / IP</span>
+            <input type="search" id="filter-search" placeholder="e.g. doubleclick or 192.168" />
+          </label>
+        </div>
+      </article>
+
+      <!-- Collapsible Rule Editor -->
+      <article class="card hidden" id="rules-panel">
+        <div class="card-header">
+          <h2>Editable Tracker &amp; DoH Rules</h2>
+          <span class="muted">Changes automatically recategorize stored logs</span>
+        </div>
+        <form id="create-rule-form" class="form-row">
+          <label class="field">
+            <span>Domain Pattern</span>
+            <input type="text" id="rule-pattern" placeholder="telemetry.vendor.com" required />
+          </label>
+          <label class="field field-sm">
+            <span>Match Type</span>
+            <select id="rule-match-type">
+              <option value="suffix">Suffix</option>
+              <option value="exact">Exact</option>
+              <option value="contains">Contains</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <select id="rule-category">
+              <option value="ads">ads</option>
+              <option value="analytics">analytics</option>
+              <option value="smart-tv-telemetry">smart-tv-telemetry</option>
+              <option value="social-graph">social-graph</option>
+              <option value="dns-bypass-canary">dns-bypass-canary</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Description</span>
+            <input type="text" id="rule-description" placeholder="Optional note" />
+          </label>
+          <div class="field field-btn">
+            <button type="submit" class="btn btn-primary">Add Rule</button>
+          </div>
+        </form>
+        <div class="table-wrap" id="rules-table"></div>
+      </article>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Device Activity Timeline</h2>
+            <span class="muted" id="timeline-subtitle">All devices</span>
+          </div>
+          <div id="tracker-timeline" class="timeline-chart"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Device Leaderboard</h2>
+            <span class="muted">Click a row to filter</span>
+          </div>
+          <div class="table-wrap" id="tracker-clients-table"></div>
+        </article>
+      </div>
+
+      <!-- Plain-Language Ad Explainer -->
+      <article class="card" id="explainer-card">
+        <div class="card-header">
+          <h2>Why Am I Seeing This Ad?</h2>
+          <span class="muted" id="explainer-summary"></span>
+        </div>
+        <div id="explainer-sections" class="grid two-col"></div>
+      </article>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Top Queried Tracker Domains</h2>
+            <span class="muted">Categorized trackers</span>
+          </div>
+          <div class="table-wrap" id="tracker-top-queried"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Top Blocked Domains</h2>
+            <span class="muted">Filtered by AdGuard Home</span>
+          </div>
+          <div class="table-wrap" id="tracker-top-blocked"></div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>Filtered DNS Queries</h2>
+          <span class="muted" id="events-count"></span>
+        </div>
+        <div class="table-wrap" id="tracker-events-table"></div>
+      </article>
+    </section>
+
+    <!-- PCAP CHECK VIEW -->
+    <section id="view-pcap" class="view">
+      <article class="card">
+        <div class="card-header">
+          <h2>FRITZ!Box / Router Packet Capture Inspector</h2>
+          <span class="muted" id="pcap-limit-label">Pure-Go metadata inspection</span>
+        </div>
+        <div id="pcap-dropzone" class="dropzone" tabindex="0">
+          <input type="file" id="pcap-file-input" accept=".pcap,.pcapng,.cap,.eth" hidden />
+          <p class="dropzone-title">Drag &amp; drop a <code>.pcap</code>, <code>.pcapng</code>, or FRITZ!Box <code>.eth</code> file here</p>
+          <p class="muted">Or click to select a file. Raw packet payloads are never stored on disk or logged — only DNS port 53, DoT port 853, and TLS ClientHello SNI metadata are inspected.</p>
+          <button type="button" class="btn btn-primary" id="pcap-browse-btn">Choose Capture File</button>
+        </div>
+      </article>
+
+      <div class="grid two-col">
+        <article class="card">
+          <div class="card-header">
+            <h2>Inspection Findings (DNS / DoT / Unlogged SNI)</h2>
+            <div class="actions">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer">
+                <input type="checkbox" id="pcap-bypass-only" />
+                Suspected Bypasses Only
+              </label>
+              <span class="muted" id="pcap-detail-meta"></span>
+            </div>
+          </div>
+          <div id="pcap-warnings"></div>
+          <div class="table-wrap" id="pcap-findings-table"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Recent Capture Inspections</h2>
+          </div>
+          <div class="table-wrap" id="pcap-history-table"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
