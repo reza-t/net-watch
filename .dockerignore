@@ -1,0 +1,14 @@
+.git/
+data/
+.env
+config.yaml
+*.db
+*.db-shm
+*.db-wal
+*.pcap
+*.pcapng
+*.cap
+*.eth
+/netwatch
+/netwatch-*
+/nmap-runner

@@ -1,6 +1,7 @@
 # Compiled binaries
-netwatch
-netwatch-*
+/netwatch
+/netwatch-*
+/nmap-runner
 *.exe
 
 # Local data and SQLite databases
