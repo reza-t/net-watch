@@ -10,14 +10,17 @@ import (
 )
 
 const (
-	maxPackets       = 250000
-	maxPacketBytes   = 65535
-	linkTypeNull     = 0
-	linkTypeEthernet = 1
-	linkTypeRawIP12  = 12
-	linkTypeRawIP101 = 101
-	linkTypeLinuxSLL = 113
-	linkTypeSLL2     = 276
+	maxPackets        = 250000
+	maxPacketBytes    = 262144
+	linkTypeNull      = 0
+	linkTypeEthernet  = 1
+	linkTypePPP       = 9
+	linkTypeRawIP12   = 12
+	linkTypePPPSerial = 50
+	linkTypeRawIP101  = 101
+	linkTypeLoop      = 108
+	linkTypeLinuxSLL  = 113
+	linkTypeSLL2      = 276
 )
 
 // PacketObservation represents metadata extracted from a single packet without retaining raw payloads.
@@ -50,32 +53,42 @@ func ParseCapture(data []byte) (*ParseResult, error) {
 	magicLE := binary.LittleEndian.Uint32(data[0:4])
 	switch magicLE {
 	case 0xa1b2c3d4:
-		return parseClassicPCAP(data, binary.LittleEndian, false)
+		return parseClassicPCAP(data, binary.LittleEndian, false, 16, "pcap")
 	case 0xd4c3b2a1:
-		return parseClassicPCAP(data, binary.BigEndian, false)
+		return parseClassicPCAP(data, binary.BigEndian, false, 16, "pcap")
 	case 0xa1b23c4d:
-		return parseClassicPCAP(data, binary.LittleEndian, true)
+		return parseClassicPCAP(data, binary.LittleEndian, true, 16, "pcap")
 	case 0x4d3cb2a1:
-		return parseClassicPCAP(data, binary.BigEndian, true)
+		return parseClassicPCAP(data, binary.BigEndian, true, 16, "pcap")
+	case 0xa1b2cd34:
+		// AVM FRITZ!Box / Alexey Kuznetsov modified libpcap (LE): 24-byte per-packet header.
+		return parseClassicPCAP(data, binary.LittleEndian, false, 24, "pcap-modified")
+	case 0x34cdb2a1:
+		// AVM FRITZ!Box / Alexey Kuznetsov modified libpcap (BE): 24-byte per-packet header.
+		return parseClassicPCAP(data, binary.BigEndian, false, 24, "pcap-modified")
 	case 0x0a0d0d0a:
 		return parsePCAPNG(data)
 	default:
-		return nil, fmt.Errorf("unrecognized capture file magic 0x%08x (expected .pcap or .pcapng)", magicLE)
+		return nil, fmt.Errorf("unrecognized capture file magic 0x%08x (expected .pcap, FRITZ!Box modified .pcap/.eth, or .pcapng)", magicLE)
 	}
 }
 
-func parseClassicPCAP(data []byte, order binary.ByteOrder, nano bool) (*ParseResult, error) {
+func parseClassicPCAP(data []byte, order binary.ByteOrder, nano bool, pktHdrLen int, format string) (*ParseResult, error) {
 	if len(data) < 24 {
 		return nil, errors.New("truncated pcap global header")
 	}
-	linkType := order.Uint32(data[20:24])
+	linkType := order.Uint32(data[20:24]) & 0x0fffffff
 
 	res := &ParseResult{
-		Format: "pcap",
+		Format: format,
 	}
+	if !isSupportedLinkType(linkType) {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("unsupported capture link-layer type %d; no packets decoded", linkType))
+	}
+
 	offset := 24
 	for offset < len(data) {
-		if len(data)-offset < 16 {
+		if len(data)-offset < pktHdrLen {
 			res.Warnings = append(res.Warnings, "capture ended with truncated packet header")
 			break
 		}
@@ -87,7 +100,7 @@ func parseClassicPCAP(data []byte, order binary.ByteOrder, nano bool) (*ParseRes
 		tsSec := order.Uint32(data[offset : offset+4])
 		tsSub := order.Uint32(data[offset+4 : offset+8])
 		inclLen := int(order.Uint32(data[offset+8 : offset+12]))
-		offset += 16
+		offset += pktHdrLen
 
 		if inclLen < 0 || inclLen > maxPacketBytes {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("invalid packet length %d; stopped parsing", inclLen))
@@ -463,6 +476,15 @@ func inspectPacket(pkt []byte, linkType uint32, ts time.Time) (PacketObservation
 	return PacketObservation{}, false
 }
 
+func isSupportedLinkType(linkType uint32) bool {
+	switch linkType {
+	case linkTypeNull, linkTypeEthernet, linkTypePPP, linkTypeRawIP12, linkTypePPPSerial, linkTypeRawIP101, linkTypeLoop, linkTypeLinuxSLL, linkTypeSLL2:
+		return true
+	default:
+		return false
+	}
+}
+
 func extractNetworkLayer(pkt []byte, linkType uint32) ([]byte, int) {
 	switch linkType {
 	case linkTypeEthernet:
@@ -481,7 +503,36 @@ func extractNetworkLayer(pkt []byte, linkType uint32) ([]byte, int) {
 		}
 		return unwrapEtherType(pkt[off:], etherType)
 
-	case linkTypeNull:
+	case linkTypePPP, linkTypePPPSerial:
+		off := 0
+		if len(pkt) >= 2 && pkt[0] == 0xff && pkt[1] == 0x03 {
+			off = 2
+		}
+		if len(pkt) <= off {
+			return nil, 0
+		}
+		if pkt[off]&0x01 == 1 {
+			switch pkt[off] {
+			case 0x21:
+				return pkt[off+1:], 4
+			case 0x57:
+				return pkt[off+1:], 6
+			}
+			return nil, 0
+		}
+		if len(pkt) < off+2 {
+			return nil, 0
+		}
+		proto := binary.BigEndian.Uint16(pkt[off : off+2])
+		switch proto {
+		case 0x0021:
+			return pkt[off+2:], 4
+		case 0x0057:
+			return pkt[off+2:], 6
+		}
+		return nil, 0
+
+	case linkTypeNull, linkTypeLoop:
 		if len(pkt) < 4 {
 			return nil, 0
 		}

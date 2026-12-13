@@ -165,6 +165,121 @@ func TestParseCapture_PCAPAndPCAPNG(t *testing.T) {
 	}
 }
 
+func buildFritzBoxModifiedPCAP(ts time.Time, order binary.ByteOrder, linkType uint32, packets [][]byte) []byte {
+	var buf bytes.Buffer
+	// Modified PCAP global header (24 bytes)
+	_ = binary.Write(&buf, order, uint32(0xa1b2cd34))
+	_ = binary.Write(&buf, order, uint16(2))
+	_ = binary.Write(&buf, order, uint16(4))
+	_ = binary.Write(&buf, order, int32(0))
+	_ = binary.Write(&buf, order, uint32(0))
+	_ = binary.Write(&buf, order, uint32(262144))
+	_ = binary.Write(&buf, order, linkType)
+
+	for i, pkt := range packets {
+		// 24-byte pcaprec_modified_hdr: standard 16B + ifindex(4) + protocol(2) + pkt_type(1) + pad(1)
+		_ = binary.Write(&buf, order, uint32(ts.Unix())+uint32(i))
+		_ = binary.Write(&buf, order, uint32(500000))
+		_ = binary.Write(&buf, order, uint32(len(pkt)))
+		_ = binary.Write(&buf, order, uint32(len(pkt)))
+		_ = binary.Write(&buf, order, uint32(i+1))    // ifindex
+		_ = binary.Write(&buf, order, uint16(0x0800)) // protocol
+		buf.WriteByte(0x00)                           // pkt_type
+		buf.WriteByte(0x00)                           // pad
+		buf.Write(pkt)
+	}
+	return buf.Bytes()
+}
+
+func TestParseCapture_FritzBoxModifiedPCAP(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srcIP := net.ParseIP("192.168.178.42").To4()
+
+	// 1) Little-endian (0xa1b2cd34) Ethernet capture with DNS UDP:53, DoT TCP:853, TLS SNI
+	ethPackets := [][]byte{
+		wrapEth(0x0800, wrapIPv4(17, srcIP, net.ParseIP("8.8.8.8").To4(), wrapUDP(55000, 53, buildDNSQuery("fritz-dns.example.org")))),
+		wrapEth(0x0800, wrapIPv4(6, srcIP, net.ParseIP("1.1.1.1").To4(), wrapTCP(55001, 853, 0x02, nil))),
+		wrapEth(0x0800, wrapIPv4(6, srcIP, net.ParseIP("9.9.9.9").To4(), wrapTCP(55002, 443, 0x18, buildTLSClientHello("dns9.quad9.net")))),
+	}
+	leData := buildFritzBoxModifiedPCAP(now, binary.LittleEndian, linkTypeEthernet, ethPackets)
+	res, err := ParseCapture(leData)
+	if err != nil {
+		t.Fatalf("ParseCapture(fritzbox LE) error: %v", err)
+	}
+	if res.Format != "pcap-modified" || res.PacketCount != 3 || len(res.Observations) != 3 {
+		t.Fatalf("unexpected fritzbox LE parse result: %+v", res)
+	}
+	if res.Observations[0].FindingType != "hardcoded_dns" || res.Observations[0].Hostname != "fritz-dns.example.org" {
+		t.Fatalf("unexpected obs[0]: %+v", res.Observations[0])
+	}
+	if res.Observations[1].FindingType != "dot_853" || res.Observations[1].DstPort != 853 {
+		t.Fatalf("unexpected obs[1]: %+v", res.Observations[1])
+	}
+	if res.Observations[2].FindingType != "tls_sni" || res.Observations[2].Hostname != "dns9.quad9.net" {
+		t.Fatalf("unexpected obs[2]: %+v", res.Observations[2])
+	}
+	expectedFirstTS := now.Add(500 * time.Millisecond)
+	if !res.Observations[0].Timestamp.Equal(expectedFirstTS) {
+		t.Fatalf("expected timestamp %s, got %s", expectedFirstTS, res.Observations[0].Timestamp)
+	}
+
+	// 2) Big-endian (0x34cdb2a1) Raw IP capture
+	rawIP := wrapIPv4(6, srcIP, net.ParseIP("8.8.4.4").To4(), wrapTCP(55003, 443, 0x18, buildTLSClientHello("dns.google")))
+	beData := buildFritzBoxModifiedPCAP(now, binary.BigEndian, linkTypeRawIP101, [][]byte{rawIP})
+	beRes, err := ParseCapture(beData)
+	if err != nil {
+		t.Fatalf("ParseCapture(fritzbox BE) error: %v", err)
+	}
+	if beRes.Format != "pcap-modified" || beRes.PacketCount != 1 || len(beRes.Observations) != 1 {
+		t.Fatalf("unexpected fritzbox BE parse result: %+v", beRes)
+	}
+	if beRes.Observations[0].Hostname != "dns.google" {
+		t.Fatalf("expected dns.google SNI in BE capture, got %+v", beRes.Observations[0])
+	}
+
+	// 3) PPP link-layer (HDLC-framed 0xff 0x03 0x00 0x21 and compressed 0x21)
+	pppHDLC := append([]byte{0xff, 0x03, 0x00, 0x21}, wrapIPv4(17, srcIP, net.ParseIP("9.9.9.9").To4(), wrapUDP(55004, 53, buildDNSQuery("ppp-hdlc.example.net")))...)
+	pppCompact := append([]byte{0x21}, wrapIPv4(6, srcIP, net.ParseIP("1.1.1.1").To4(), wrapTCP(55005, 853, 0x02, nil))...)
+	pppData := buildFritzBoxModifiedPCAP(now, binary.LittleEndian, linkTypePPP, [][]byte{pppHDLC, pppCompact})
+	pppRes, err := ParseCapture(pppData)
+	if err != nil {
+		t.Fatalf("ParseCapture(PPP) error: %v", err)
+	}
+	if pppRes.PacketCount != 2 || len(pppRes.Observations) != 2 {
+		t.Fatalf("expected 2 PPP observations, got %+v", pppRes)
+	}
+	if pppRes.Observations[0].Hostname != "ppp-hdlc.example.net" || pppRes.Observations[1].FindingType != "dot_853" {
+		t.Fatalf("unexpected PPP observations: %+v", pppRes.Observations)
+	}
+
+	// 4) Truncated modified packet header (< 24 bytes) warns cleanly without error
+	trunc := append(leData[:24:24], make([]byte, 20)...)
+	truncRes, err := ParseCapture(trunc)
+	if err != nil {
+		t.Fatalf("ParseCapture(truncated modified pkt hdr) unexpected error: %v", err)
+	}
+	if truncRes.PacketCount != 0 || len(truncRes.Warnings) == 0 {
+		t.Fatalf("expected warning on truncated 20-byte modified packet header, got %+v", truncRes)
+	}
+
+	// 5) End-to-end Inspector.Inspect with modified FRITZ!Box capture
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "fritz.db"), nil)
+	if err != nil {
+		t.Fatalf("store.Open(): %v", err)
+	}
+	defer st.Close()
+
+	ins := NewInspector(st, tracker.NewCategorizer(tracker.DefaultRules()), nil)
+	detail, err := ins.Inspect(ctx, "fritzbox-modified.eth", leData, map[string]bool{"192.168.178.121": true})
+	if err != nil {
+		t.Fatalf("Inspect(fritzbox modified) error: %v", err)
+	}
+	if detail.Inspection.FileFormat != "pcap-modified" || detail.Inspection.PacketCount != 3 || detail.Inspection.BypassCount != 2 {
+		t.Fatalf("unexpected Inspector result for modified pcap: %+v", detail.Inspection)
+	}
+}
+
 func TestInspectorCrossReferenceWithAdGuard(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "pcap.db"), nil)
