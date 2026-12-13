@@ -140,3 +140,56 @@ func TestHandleDiscover_CIDRValidationAndXMLParsing(t *testing.T) {
 		t.Fatalf("unexpected discover response: %+v", resp)
 	}
 }
+
+const sampleMultiHostOpenXML = `<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap">
+  <host>
+    <address addr="192.168.178.1" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="80">
+        <state state="open" reason="syn-ack"/>
+        <service name="http" product="AVM FRITZ!Box"/>
+      </port>
+      <port protocol="tcp" portid="445">
+        <state state="open" reason="syn-ack"/>
+        <service name="microsoft-ds" product="Samba"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>`
+
+func TestHandleAuditLAN(t *testing.T) {
+	mockDiscover := func(_ context.Context, _ string) ([]byte, error) {
+		return []byte(sampleDiscoverXML), nil
+	}
+	mockPorts := func(_ context.Context, ips []string, _ []int) ([]byte, error) {
+		return []byte(sampleMultiHostOpenXML), nil
+	}
+	mockEnrich := func(_ context.Context, _ string, port int, _ time.Duration) exposure.ServiceFingerprint {
+		if port == 80 {
+			return exposure.ServiceFingerprint{Banner: "HTTP/1.1 200 OK | missing: CSP,XFO"}
+		}
+		return exposure.ServiceFingerprint{}
+	}
+	logger := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
+	h := handleAuditLAN("tok", "docker-nmap", mockDiscover, mockPorts, mockEnrich, logger)
+
+	req := httptest.NewRequest(http.MethodPost, "/audit-lan", strings.NewReader(`{"cidr":"192.168.178.0/24"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /audit-lan, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp auditLANResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode audit-lan response: %v", err)
+	}
+	if len(resp.Hosts) != 1 || len(resp.Hosts[0].Ports) != 2 {
+		t.Fatalf("unexpected audit-lan response: %+v", resp)
+	}
+	if resp.Hosts[0].Ports[0].Banner == "" || resp.Hosts[0].Ports[1].Port != 445 {
+		t.Fatalf("unexpected audited ports: %+v", resp.Hosts[0].Ports)
+	}
+}

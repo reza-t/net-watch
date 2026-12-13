@@ -21,6 +21,11 @@ services:
       # Pre-wired to the bundled Nmap + TLS/HTTP Security Runner container
       EXTERNAL_SCANNER_URL: "${EXTERNAL_SCANNER_URL:-http://nmap-runner:8090/scan}"
       EXTERNAL_SCANNER_TOKEN: "${EXTERNAL_SCANNER_TOKEN:-netwatch-local-runner-token}"
+      # Optional FRITZ!Box TR-064 auditing (set in .env)
+      FRITZBOX_URL: "${FRITZBOX_URL:-}"
+      FRITZBOX_USERNAME: "${FRITZBOX_USERNAME:-}"
+      FRITZBOX_PASSWORD: "${FRITZBOX_PASSWORD:-}"
+      FRITZBOX_TLS_INSECURE_SKIP_VERIFY: "${FRITZBOX_TLS_INSECURE_SKIP_VERIFY:-true}"
     extra_hosts:
       # Allows reaching an existing AdGuard Home running on the Docker host/NAS if needed
       - "host.docker.internal:host-gateway"

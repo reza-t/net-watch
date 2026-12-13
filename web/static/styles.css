@@ -632,6 +632,42 @@ tr.clickable:hover {
   font-size: 13px;
 }
 
+.high-risk-spotlight {
+  border-color: rgba(239, 68, 68, 0.38);
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.09), rgba(22, 31, 51, 0.96));
+}
+
+.high-risk-spotlight.is-clean {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), rgba(22, 31, 51, 0.96));
+}
+
+.port-chip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.port-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.port-chip.risk-critical {
+  border-left: 3px solid var(--danger);
+}
+
+.port-chip.risk-high {
+  border-left: 3px solid var(--warn);
+}
+
 @media (max-width: 640px) {
   .two-col {
     grid-template-columns: 1fr;

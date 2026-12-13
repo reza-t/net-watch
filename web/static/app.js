@@ -8,6 +8,9 @@
     selectedInspectionId: null,
     selectedInspectionDetail: null,
     pcapBypassOnly: false,
+    lanAuditDetail: null,
+    lanRiskFilter: "all",
+    lanSearch: "",
     trackerFilter: {
       client: "",
       category: "all",
@@ -111,15 +114,36 @@
     }
   }
 
+  function updateFritzBoxPill(fb) {
+    const pill = document.getElementById("fritzbox-pill");
+    if (!pill) return;
+    if (!fb || !fb.configured) {
+      pill.className = "pill pill-muted";
+      pill.textContent = "FRITZ!Box: not configured";
+      return;
+    }
+    if (fb.connected) {
+      pill.className = "pill pill-ok";
+      pill.textContent = fb.model_name ? `FRITZ!Box: ${fb.model_name}` : "FRITZ!Box: connected";
+    } else {
+      pill.className = "pill pill-warn";
+      pill.textContent = "FRITZ!Box: unreachable";
+    }
+  }
+
   async function refreshScannerStatus() {
     const pill = document.getElementById("tools-pill");
     const cidrInput = document.getElementById("discover-cidr-input");
+    const lanCidrInput = document.getElementById("lan-audit-cidr");
     const discoverBtn = document.getElementById("discover-lan-btn");
     const meta = document.getElementById("discover-status-meta");
     try {
       const st = await apiFetch("/api/scanner/status");
       if (cidrInput && !cidrInput.value && st.default_lan_subnet) {
         cidrInput.value = st.default_lan_subnet;
+      }
+      if (lanCidrInput && !lanCidrInput.value && st.default_lan_subnet) {
+        lanCidrInput.value = st.default_lan_subnet;
       }
       if (st.configured && st.connected) {
         pill.className = "pill pill-ok";
@@ -180,9 +204,84 @@
       sec.classList.toggle("active", sec.id === `view-${view}`);
     });
     if (view === "overview") loadOverview();
+    if (view === "lan") loadLANAndFritz();
     if (view === "exposure") loadExposure();
     if (view === "trackers") loadTrackers();
     if (view === "pcap") loadPCAPList();
+  }
+
+  function renderHighRisksSpotlight(analysis) {
+    const el = document.getElementById("overview-high-risks");
+    if (!el) return;
+    if (!analysis) {
+      el.className = "card high-risk-spotlight";
+      el.innerHTML = `<p class="muted">Loading high-risk analysis…</p>`;
+      return;
+    }
+    const risks = analysis.high_risks || [];
+    const rc = analysis.risk_counts || { critical: 0, high: 0, medium: 0, low: 0 };
+
+    if (risks.length === 0) {
+      el.className = "card high-risk-spotlight is-clean";
+      el.innerHTML = `
+        <div class="card-header" style="margin-bottom:4px">
+          <h2>High Risks Spotlight</h2>
+          <span class="pill pill-ok">0 Critical / High Risks</span>
+        </div>
+        <p class="muted" style="margin:0;color:var(--text)">No critical or high-severity risks detected across public exposure, LAN devices, FRITZ!Box forwards, or DNS/PCAP bypass checks.</p>
+      `;
+      return;
+    }
+
+    el.className = "card high-risk-spotlight";
+    const catJump = (cat) => {
+      if (cat === "lan" || cat === "fritzbox") return "lan";
+      if (cat === "dns_privacy") return "trackers";
+      if (cat === "pcap") return "pcap";
+      return "exposure";
+    };
+
+    el.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>High Risks Spotlight</h2>
+          <span class="muted">Prioritized critical &amp; warning findings across public exposure, LAN devices, FRITZ!Box, and DNS</span>
+        </div>
+        <div class="actions">
+          <span class="pill pill-danger">${esc(rc.critical)} critical</span>
+          <span class="pill pill-warn">${esc(rc.high)} high</span>
+          <button type="button" class="btn btn-sm" id="spotlight-scan-lan-btn">Audit LAN &amp; FRITZ!Box →</button>
+        </div>
+      </div>
+      <div class="grid two-col">
+        ${risks
+          .slice(0, 8)
+          .map((r) => {
+            const pillCls = r.severity === "critical" ? "pill-danger" : "pill-warn";
+            const targetView = catJump(r.category);
+            return `<div class="insight-item sev-${esc(r.severity)}">
+              <div class="insight-head">
+                <span>${esc(r.title)}</span>
+                <span class="pill ${pillCls}">${esc(r.severity)}</span>
+              </div>
+              <div class="muted" style="color:var(--text)">${esc(r.detail)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px">
+                <span class="muted"><strong>Action:</strong> ${esc(r.recommendation)}</span>
+                <button type="button" class="btn btn-sm btn-ghost" data-risk-jump="${esc(targetView)}">Inspect →</button>
+              </div>
+            </div>`;
+          })
+          .join("")}
+      </div>
+    `;
+
+    const jumpLanBtn = document.getElementById("spotlight-scan-lan-btn");
+    if (jumpLanBtn) {
+      jumpLanBtn.addEventListener("click", () => switchView("lan"));
+    }
+    el.querySelectorAll("button[data-risk-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.riskJump));
+    });
   }
 
   // ---- OVERVIEW ----
@@ -190,6 +289,7 @@
     try {
       const data = await apiFetch("/api/overview");
       updateAdGuardPill(data.adguard_status);
+      updateFritzBoxPill(data.fritzbox_status);
       if (data.config && data.config.pcap_max_upload_mb) {
         state.maxUploadMB = data.config.pcap_max_upload_mb;
       }
@@ -199,8 +299,9 @@
       const sum = data.tracker_summary || {};
       const analysis = data.analysis || null;
 
+      renderHighRisksSpotlight(analysis);
       renderPostureHero(analysis);
-      renderInsightsList("overview-insights", analysis ? analysis.insights : [], 5);
+      renderInsightsList("overview-insights", analysis ? analysis.insights : [], 6);
 
       const openPorts = scan ? scan.open_count : "—";
       const diffBadge = scan
@@ -322,6 +423,185 @@
     } catch (err) {
       showToast(err.message, "error");
     }
+  }
+
+  // ---- LAN & FRITZ!BOX ----
+  async function loadLANAndFritz() {
+    try {
+      const [lanData, fbData] = await Promise.all([
+        apiFetch("/api/lan/audit"),
+        apiFetch("/api/fritzbox/status"),
+      ]);
+      const cidrInput = document.getElementById("lan-audit-cidr");
+      if (cidrInput && !cidrInput.value && lanData.default_lan_subnet) {
+        cidrInput.value = lanData.default_lan_subnet;
+      }
+      state.lanAuditDetail = lanData.latest || null;
+      renderLANAudit(state.lanAuditDetail);
+      updateFritzBoxPill(fbData.status);
+      renderFritzBox(fbData.status, fbData.snapshot);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  function renderLANAudit(detail) {
+    const cardsEl = document.getElementById("lan-audit-cards");
+    const metaEl = document.getElementById("lan-audit-meta");
+    if (!detail) {
+      cardsEl.innerHTML = `
+        <div class="stat-card"><div class="stat-label">LAN Devices</div><div class="stat-value">—</div><div class="stat-sub">Run full LAN audit above</div></div>
+        <div class="stat-card"><div class="stat-label">Open LAN Ports</div><div class="stat-value">—</div><div class="stat-sub">Service &amp; TLS probe</div></div>
+        <div class="stat-card"><div class="stat-label">High-Risk Devices</div><div class="stat-value">—</div><div class="stat-sub">Critical / high services</div></div>
+        <div class="stat-card"><div class="stat-label">Unseen in AdGuard</div><div class="stat-value">—</div><div class="stat-sub">Possible DNS bypass</div></div>
+      `;
+      document.getElementById("lan-hosts-table").innerHTML = `<p class="muted">No full LAN port audit recorded yet. Enter your subnet (e.g. <code>192.168.178.0/24</code>) and click <strong>Scan All LAN Devices &amp; Ports</strong>.</p>`;
+      return;
+    }
+
+    const a = detail.audit;
+    metaEl.textContent = `Audit #${a.id} · ${a.cidr} · Runner: ${a.runner_label} · Finished ${fmtTime(a.finished_at)}`;
+    cardsEl.innerHTML = `
+      <div class="stat-card"><div class="stat-label">Active LAN Devices</div><div class="stat-value">${esc(a.host_count)}</div><div class="stat-sub">${esc(a.cidr)}</div></div>
+      <div class="stat-card"><div class="stat-label">Open LAN TCP Ports</div><div class="stat-value">${esc(a.open_port_count)}</div><div class="stat-sub">Nmap -sT -sV + TLS/HTTP</div></div>
+      <div class="stat-card"><div class="stat-label">Critical / High-Risk Hosts</div><div class="stat-value" style="color:${a.high_risk_count > 0 ? "var(--danger)" : "var(--ok)"}">${esc(a.high_risk_count)}</div><div class="stat-sub">SMB / RDP / Telnet / DBs</div></div>
+      <div class="stat-card"><div class="stat-label">Unseen in AdGuard</div><div class="stat-value" style="color:${a.unseen_adguard_count > 0 ? "var(--warn)" : "var(--ok)"}">${esc(a.unseen_adguard_count)}</div><div class="stat-sub">Active hosts with 0 AdGuard queries</div></div>
+    `;
+
+    renderLANHostsTable();
+  }
+
+  function renderLANHostsTable() {
+    const el = document.getElementById("lan-hosts-table");
+    const detail = state.lanAuditDetail;
+    if (!detail || !detail.hosts) return;
+
+    const q = state.lanSearch.toLowerCase();
+    const filtered = detail.hosts.filter((h) => {
+      if (state.lanRiskFilter === "high" && h.risk_level !== "critical" && h.risk_level !== "high") return false;
+      if (state.lanRiskFilter === "open" && h.open_port_count === 0) return false;
+      if (state.lanRiskFilter === "unseen" && h.seen_in_adguard) return false;
+      if (q) {
+        const portMatch = (h.ports || []).some(
+          (p) => String(p.port).includes(q) || (p.service_name || "").toLowerCase().includes(q) || (p.service_version || "").toLowerCase().includes(q)
+        );
+        const text = `${h.ip} ${h.hostname} ${h.fritz_name} ${h.adguard_label} ${h.mac} ${h.vendor}`.toLowerCase();
+        if (!text.includes(q) && !portMatch) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      el.innerHTML = `<p class="muted">No LAN devices match the current filter.</p>`;
+      return;
+    }
+
+    el.innerHTML = `<table>
+      <thead><tr><th>Risk</th><th>Device</th><th>MAC / Vendor</th><th>AdGuard DNS (24h)</th><th>Open Ports &amp; Service Analysis</th></tr></thead>
+      <tbody>
+        ${filtered
+          .map((h) => {
+            const riskCls =
+              h.risk_level === "critical" || h.risk_level === "high"
+                ? "pill-danger"
+                : h.risk_level === "medium"
+                ? "pill-warn"
+                : h.risk_level === "low"
+                ? "pill-info"
+                : "pill-ok";
+            const name = h.fritz_name || h.adguard_label || h.hostname || h.ip;
+            const adgBadge = h.seen_in_adguard
+              ? `<span class="pill pill-ok">Seen · ${esc(h.query_count_24h)} req</span>${h.doh_hits_24h > 0 ? ` <span class="pill pill-danger">${esc(h.doh_hits_24h)} DoH</span>` : ""}`
+              : `<span class="pill pill-warn">Unseen in AdGuard</span>`;
+
+            const portsHTML =
+              (h.ports || []).length === 0
+                ? `<span class="muted">No open ports detected</span>`
+                : `<div class="port-chip-list">${h.ports
+                    .map((p) => {
+                      const pRiskCls =
+                        p.risk_level === "critical" || p.risk_level === "high"
+                          ? "pill-danger"
+                          : p.risk_level === "medium"
+                          ? "pill-warn"
+                          : "pill-info";
+                      const extra = [p.service_version, p.tls_info, p.banner, p.risk_summary].filter(Boolean).map(esc).join(" · ");
+                      return `<div class="port-chip risk-${esc(p.risk_level)}">
+                        <span class="mono"><strong>${esc(p.port)}/${esc(p.protocol)}</strong> ${esc(p.service_name || "")}</span>
+                        <span class="pill ${pRiskCls}">${esc(p.risk_level)}</span>
+                        ${extra ? `<span class="muted">${extra}</span>` : ""}
+                      </div>`;
+                    })
+                    .join("")}</div>`;
+
+            return `<tr>
+              <td><span class="pill ${riskCls}">${esc(h.risk_level)}</span></td>
+              <td><strong>${esc(name)}</strong><div class="muted mono">${esc(h.ip)}</div></td>
+              <td class="muted mono">${esc(h.mac || "—")}${h.vendor ? `<div>${esc(h.vendor)}</div>` : ""}</td>
+              <td>${adgBadge}</td>
+              <td>${portsHTML}</td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+  }
+
+  function renderFritzBox(status, snap) {
+    const sumEl = document.getElementById("fritzbox-summary");
+    const tblEl = document.getElementById("fritzbox-mappings-table");
+    const metaEl = document.getElementById("fritzbox-meta");
+
+    if (!status || !status.configured) {
+      sumEl.innerHTML = `<div class="callout card" style="padding:10px">
+        <strong>FRITZ!Box TR-064 not configured.</strong> Set <code>FRITZBOX_URL=http://192.168.178.1:49000</code> (or <code>https://192.168.178.1:49443</code> with <code>FRITZBOX_TLS_INSECURE_SKIP_VERIFY=true</code>) plus <code>FRITZBOX_USERNAME</code> / <code>FRITZBOX_PASSWORD</code> in Docker Compose to inspect router port forwards and automatic UPnP pinholes.
+      </div>`;
+      tblEl.innerHTML = "";
+      return;
+    }
+
+    if (status.last_error) {
+      metaEl.textContent = `Last sync ${fmtTime(status.last_sync_at)} · Note: ${status.last_error}`;
+    } else if (snap) {
+      metaEl.textContent = `Synced ${fmtTime(snap.synced_at)} · ${snap.model_name || "FRITZ!Box"} (FRITZ!OS ${snap.firmware_version || "?"})`;
+    }
+
+    if (!snap) {
+      sumEl.innerHTML = `<p class="muted">Waiting for first FRITZ!Box TR-064 snapshot. Click <strong>Sync FRITZ!Box Now</strong>.</p>`;
+      tblEl.innerHTML = "";
+      return;
+    }
+
+    sumEl.innerHTML = `<div class="domain-chips">
+      <span class="pill pill-info">Model: ${esc(snap.model_name || "FRITZ!Box")} (${esc(snap.firmware_version || "?")})</span>
+      <span class="pill pill-info">WAN IPv4: ${esc(snap.external_ipv4 || "—")}</span>
+      <span class="pill ${snap.total_port_rules > 0 ? "pill-warn" : "pill-ok"}">Port Rules: ${esc(snap.total_port_rules)}</span>
+      <span class="pill ${snap.upnp_port_rules > 0 ? "pill-danger" : "pill-ok"}">UPnP Auto Pinholes: ${esc(snap.upnp_port_rules)}</span>
+      <span class="pill pill-muted">Active Router Hosts: ${esc(snap.active_hosts_count)}</span>
+    </div>`;
+
+    const maps = snap.port_mappings || [];
+    if (maps.length === 0) {
+      tblEl.innerHTML = `<p class="muted">No port forwarding or UPnP rules active on the FRITZ!Box.</p>`;
+      return;
+    }
+
+    tblEl.innerHTML = `<table>
+      <thead><tr><th>External Port</th><th>Internal Target</th><th>Type</th><th>Status</th><th>Description</th></tr></thead>
+      <tbody>
+        ${maps
+          .map(
+            (m) => `<tr>
+              <td class="mono">${esc(m.external_port)}/${esc(m.protocol)}</td>
+              <td class="mono">${esc(m.internal_client)}:${esc(m.internal_port)}</td>
+              <td>${m.is_upnp ? `<span class="pill pill-danger">UPnP Auto (lease ${esc(m.lease_duration)}s)</span>` : `<span class="pill pill-info">Manual</span>`}</td>
+              <td>${m.enabled ? `<span class="pill pill-warn">Enabled</span>` : `<span class="pill pill-muted">Disabled</span>`}</td>
+              <td class="muted">${esc(m.description || "—")}</td>
+            </tr>`
+          )
+          .join("")}
+      </tbody>
+    </table>`;
   }
 
   // ---- EXPOSURE ----
@@ -979,6 +1259,67 @@
       const gateway_host = document.getElementById("scan-gateway-input").value.trim();
       const mode = document.getElementById("scan-mode-select").value;
       triggerExposureScan({ ports, gateway_host, mode });
+    });
+
+    document.querySelectorAll("#lan-port-presets button[data-lan-ports]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("lan-audit-ports").value = btn.dataset.lanPorts;
+      });
+    });
+
+    document.getElementById("lan-audit-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("run-lan-audit-btn");
+      btn.disabled = true;
+      const origText = btn.textContent;
+      btn.textContent = "Scanning LAN Devices…";
+      try {
+        const cidr = document.getElementById("lan-audit-cidr").value.trim();
+        const rawPorts = document.getElementById("lan-audit-ports").value.trim();
+        const ports = rawPorts
+          ? rawPorts
+              .split(",")
+              .map((p) => Number(p.trim()))
+              .filter((n) => Number.isInteger(n) && n > 0)
+          : [];
+        const detail = await apiFetch("/api/lan/audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cidr, ports }),
+        });
+        state.lanAuditDetail = detail;
+        renderLANAudit(detail);
+        showToast(
+          `LAN audit complete: ${detail.audit.host_count} device(s), ${detail.audit.open_port_count} open port(s), ${detail.audit.high_risk_count} high-risk host(s).`,
+          detail.audit.high_risk_count > 0 ? "error" : "ok"
+        );
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    });
+
+    document.getElementById("lan-risk-filter").addEventListener("change", (e) => {
+      state.lanRiskFilter = e.target.value;
+      renderLANHostsTable();
+    });
+
+    document.getElementById("lan-search-input").addEventListener("input", (e) => {
+      state.lanSearch = e.target.value.trim();
+      renderLANHostsTable();
+    });
+
+    document.getElementById("sync-fritzbox-btn").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/fritzbox/sync", { method: "POST" });
+        updateFritzBoxPill(res.status);
+        renderFritzBox(res.status, res.snapshot);
+        showToast(`FRITZ!Box synced (${res.snapshot.total_port_rules} port rules, ${res.snapshot.active_hosts_count} active hosts).`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     });
 
     document.getElementById("lan-discover-form").addEventListener("submit", async (e) => {

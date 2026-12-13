@@ -144,4 +144,59 @@ func TestStoreMigrationsAndRepositories(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertClientsBatch() error: %v", err)
 	}
+
+	// LAN Audit round-trip
+	audit := &LANAudit{
+		CIDR:               "192.168.178.0/24",
+		StartedAt:          now,
+		FinishedAt:         now.Add(3 * time.Second),
+		RunnerLabel:        "docker-nmap",
+		HostCount:          1,
+		OpenPortCount:      1,
+		HighRiskCount:      1,
+		UnseenAdGuardCount: 0,
+		Status:             "completed",
+	}
+	lanHosts := []LANHost{
+		{
+			IP:            "192.168.178.50",
+			Hostname:      "nas.local",
+			SeenInAdGuard: true,
+			RiskLevel:     "critical",
+			OpenPortCount: 1,
+			Ports: []LANHostPort{
+				{Port: 445, Protocol: "tcp", State: "open", ServiceName: "microsoft-ds", RiskLevel: "critical"},
+			},
+		},
+	}
+	if _, err := s.SaveLANAudit(ctx, audit, lanHosts); err != nil {
+		t.Fatalf("SaveLANAudit() error: %v", err)
+	}
+	gotLAN, err := s.GetLatestLANAudit(ctx)
+	if err != nil || gotLAN == nil || len(gotLAN.Hosts) != 1 || len(gotLAN.Hosts[0].Ports) != 1 {
+		t.Fatalf("GetLatestLANAudit() got=%+v err=%v", gotLAN, err)
+	}
+
+	// FRITZ!Box snapshot round-trip
+	snap := &FritzBoxSnapshot{
+		SyncedAt:         now,
+		ModelName:        "FRITZ!Box 7590",
+		FirmwareVersion:  "07.57",
+		ExternalIPv4:     "198.51.100.1",
+		TotalPortRules:   1,
+		UPnPPortRules:    1,
+		ActiveHostsCount: 1,
+		PortMappings: []FritzBoxPortMapping{
+			{ExternalPort: 443, Protocol: "TCP", InternalPort: 443, InternalClient: "192.168.178.50", Enabled: true, IsUPnP: true},
+		},
+		Hosts:  []FritzBoxHost{{IP: "192.168.178.50", HostName: "nas", Active: true}},
+		Status: "ok",
+	}
+	if _, err := s.SaveFritzBoxSnapshot(ctx, snap); err != nil {
+		t.Fatalf("SaveFritzBoxSnapshot() error: %v", err)
+	}
+	gotSnap, err := s.GetLatestFritzBoxSnapshot(ctx)
+	if err != nil || gotSnap == nil || gotSnap.UPnPPortRules != 1 || len(gotSnap.PortMappings) != 1 {
+		t.Fatalf("GetLatestFritzBoxSnapshot() got=%+v err=%v", gotSnap, err)
+	}
 }

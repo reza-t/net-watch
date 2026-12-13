@@ -24,6 +24,7 @@ const (
 	DefaultScanInterval      = 6 * time.Hour
 	DefaultAdGuardPoll       = 60 * time.Second
 	DefaultAdGuardQueryLimit = 1000
+	DefaultFritzBoxPoll      = 15 * time.Minute
 	DefaultPCAPMaxUploadMB   = 25
 	MaxScanPorts             = 128
 	MaxPCAPUploadMB          = 100
@@ -42,6 +43,7 @@ type Config struct {
 	Log      LogConfig      `yaml:"log"`
 	Exposure ExposureConfig `yaml:"exposure"`
 	AdGuard  AdGuardConfig  `yaml:"adguard"`
+	FritzBox FritzBoxConfig `yaml:"fritzbox"`
 	PCAP     PCAPConfig     `yaml:"pcap"`
 }
 
@@ -85,6 +87,15 @@ type AdGuardConfig struct {
 	QueryLimit            int           `yaml:"query_limit"`
 }
 
+// FritzBoxConfig configures read-only FRITZ!Box TR-064 / UPnP auditing.
+type FritzBoxConfig struct {
+	URL                   string        `yaml:"url"`
+	Username              string        `yaml:"username"`
+	Password              string        `yaml:"password"`
+	TLSInsecureSkipVerify bool          `yaml:"tls_insecure_skip_verify"`
+	PollInterval          time.Duration `yaml:"poll_interval"`
+}
+
 // PCAPConfig configures packet capture upload inspection.
 type PCAPConfig struct {
 	MaxUploadMB int `yaml:"max_upload_mb"`
@@ -113,6 +124,9 @@ func Default() Config {
 		AdGuard: AdGuardConfig{
 			PollInterval: DefaultAdGuardPoll,
 			QueryLimit:   DefaultAdGuardQueryLimit,
+		},
+		FritzBox: FritzBoxConfig{
+			PollInterval: DefaultFritzBoxPoll,
 		},
 		PCAP: PCAPConfig{
 			MaxUploadMB: DefaultPCAPMaxUploadMB,
@@ -247,6 +261,29 @@ func applyEnv(cfg *Config) error {
 		}
 		cfg.AdGuard.QueryLimit = n
 	}
+	if v, ok := os.LookupEnv("FRITZBOX_URL"); ok {
+		cfg.FritzBox.URL = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("FRITZBOX_USERNAME"); ok {
+		cfg.FritzBox.Username = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("FRITZBOX_PASSWORD"); ok {
+		cfg.FritzBox.Password = v
+	}
+	if v, ok := lookupTrimmed("FRITZBOX_TLS_INSECURE_SKIP_VERIFY"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid FRITZBOX_TLS_INSECURE_SKIP_VERIFY %q: %w", v, err)
+		}
+		cfg.FritzBox.TLSInsecureSkipVerify = b
+	}
+	if v, ok := lookupTrimmed("FRITZBOX_POLL_INTERVAL"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid FRITZBOX_POLL_INTERVAL %q: %w", v, err)
+		}
+		cfg.FritzBox.PollInterval = d
+	}
 	if v, ok := lookupTrimmed("PCAP_MAX_UPLOAD_MB"); ok {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -337,6 +374,14 @@ func (c *Config) Validate() error {
 	if c.AdGuard.QueryLimit < 1 || c.AdGuard.QueryLimit > 10000 {
 		return fmt.Errorf("ADGUARD_QUERY_LIMIT must be between 1 and 10000, got %d", c.AdGuard.QueryLimit)
 	}
+	if c.FritzBox.URL != "" {
+		if err := validateHTTPURL(c.FritzBox.URL); err != nil {
+			return fmt.Errorf("invalid FRITZBOX_URL %q: %w", c.FritzBox.URL, err)
+		}
+	}
+	if c.FritzBox.PollInterval <= 0 {
+		return fmt.Errorf("FRITZBOX_POLL_INTERVAL must be positive, got %s", c.FritzBox.PollInterval)
+	}
 
 	if c.PCAP.MaxUploadMB < 1 || c.PCAP.MaxUploadMB > MaxPCAPUploadMB {
 		return fmt.Errorf("PCAP_MAX_UPLOAD_MB must be between 1 and %d, got %d", MaxPCAPUploadMB, c.PCAP.MaxUploadMB)
@@ -401,6 +446,9 @@ func (c *Config) SafeLogAttrs() []slog.Attr {
 		slog.Bool("adguard_auth_configured", c.AdGuard.Username != "" || c.AdGuard.Password != ""),
 		slog.Bool("adguard_tls_insecure_skip_verify", c.AdGuard.TLSInsecureSkipVerify),
 		slog.String("adguard_poll_interval", c.AdGuard.PollInterval.String()),
+		slog.String("fritzbox_url", RedactURL(c.FritzBox.URL)),
+		slog.Bool("fritzbox_auth_configured", c.FritzBox.Username != "" || c.FritzBox.Password != ""),
+		slog.String("fritzbox_poll_interval", c.FritzBox.PollInterval.String()),
 		slog.Int("pcap_max_upload_mb", c.PCAP.MaxUploadMB),
 	}
 }

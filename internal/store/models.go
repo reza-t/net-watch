@@ -205,3 +205,102 @@ type PCAPInspectionDetail struct {
 	Inspection PCAPInspection `json:"inspection"`
 	Findings   []PCAPFinding  `json:"findings"`
 }
+
+// LANAudit summarizes a full LAN device & port audit snapshot.
+type LANAudit struct {
+	ID                 int64     `json:"id"`
+	CIDR               string    `json:"cidr"`
+	StartedAt          time.Time `json:"started_at"`
+	FinishedAt         time.Time `json:"finished_at"`
+	RunnerLabel        string    `json:"runner_label"`
+	HostCount          int       `json:"host_count"`
+	OpenPortCount      int       `json:"open_port_count"`
+	HighRiskCount      int       `json:"high_risk_count"`
+	UnseenAdGuardCount int       `json:"unseen_adguard_count"`
+	Status             string    `json:"status"`
+	ErrorMessage       string    `json:"error_message,omitempty"`
+}
+
+// LANHost represents one discovered LAN device in a LANAudit.
+type LANHost struct {
+	ID            int64         `json:"id"`
+	AuditID       int64         `json:"audit_id"`
+	IP            string        `json:"ip"`
+	Hostname      string        `json:"hostname,omitempty"`
+	MAC           string        `json:"mac,omitempty"`
+	Vendor        string        `json:"vendor,omitempty"`
+	FritzName     string        `json:"fritz_name,omitempty"`
+	SeenInAdGuard bool          `json:"seen_in_adguard"`
+	AdGuardLabel  string        `json:"adguard_label,omitempty"`
+	QueryCount24h int64         `json:"query_count_24h"`
+	DoHHits24h    int64         `json:"doh_hits_24h"`
+	RiskLevel     string        `json:"risk_level"` // "critical", "high", "medium", "low", "clean"
+	OpenPortCount int           `json:"open_port_count"`
+	Ports         []LANHostPort `json:"ports"`
+}
+
+// LANHostPort represents an open/probed TCP port on a LAN host.
+type LANHostPort struct {
+	ID             int64  `json:"id"`
+	HostID         int64  `json:"host_id"`
+	Port           int    `json:"port"`
+	Protocol       string `json:"protocol"`
+	State          string `json:"state"`
+	ServiceName    string `json:"service_name,omitempty"`
+	ServiceVersion string `json:"service_version,omitempty"`
+	Banner         string `json:"banner,omitempty"`
+	TLSInfo        string `json:"tls_info,omitempty"`
+	RiskLevel      string `json:"risk_level"`
+	RiskSummary    string `json:"risk_summary,omitempty"`
+}
+
+// LANAuditDetail bundles a LANAudit with its hosts and open ports.
+type LANAuditDetail struct {
+	Audit LANAudit  `json:"audit"`
+	Hosts []LANHost `json:"hosts"`
+}
+
+// FritzBoxPortMapping represents a manual or UPnP port forwarding rule on a FRITZ!Box.
+type FritzBoxPortMapping struct {
+	RemoteHost     string `json:"remote_host,omitempty"`
+	ExternalPort   int    `json:"external_port"`
+	Protocol       string `json:"protocol"`
+	InternalPort   int    `json:"internal_port"`
+	InternalClient string `json:"internal_client"`
+	Enabled        bool   `json:"enabled"`
+	Description    string `json:"description,omitempty"`
+	LeaseDuration  int    `json:"lease_duration"`
+	IsUPnP         bool   `json:"is_upnp"`
+}
+
+// FritzBoxHost represents a LAN host entry reported by FRITZ!Box TR-064.
+type FritzBoxHost struct {
+	IP            string `json:"ip"`
+	MAC           string `json:"mac,omitempty"`
+	HostName      string `json:"hostname,omitempty"`
+	Active        bool   `json:"active"`
+	InterfaceType string `json:"interface_type,omitempty"`
+}
+
+// FritzBoxSnapshot persists a point-in-time read-only audit of the FRITZ!Box router.
+type FritzBoxSnapshot struct {
+	ID               int64                 `json:"id"`
+	SyncedAt         time.Time             `json:"synced_at"`
+	ModelName        string                `json:"model_name,omitempty"`
+	FirmwareVersion  string                `json:"firmware_version,omitempty"`
+	ExternalIPv4     string                `json:"external_ipv4,omitempty"`
+	TotalPortRules   int                   `json:"total_port_rules"`
+	UPnPPortRules    int                   `json:"upnp_port_rules"`
+	ActiveHostsCount int                   `json:"active_hosts_count"`
+	PortMappings     []FritzBoxPortMapping `json:"port_mappings"`
+	Hosts            []FritzBoxHost        `json:"hosts"`
+	Status           string                `json:"status"`
+	ErrorMessage     string                `json:"error_message,omitempty"`
+}
+
+// ClientActivity summarizes 24h DNS activity for a single LAN IP.
+type ClientActivity struct {
+	DisplayName string
+	Total24h    int64
+	DoHHits24h  int64
+}

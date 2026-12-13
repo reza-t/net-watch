@@ -27,7 +27,7 @@ type RiskCounts struct {
 // AnalysisInsight is a prioritized, human-readable finding and recommendation.
 type AnalysisInsight struct {
 	Severity       string `json:"severity"` // "critical", "warning", "info", "good"
-	Category       string `json:"category"` // "exposure", "network", "dns_privacy", "pcap"
+	Category       string `json:"category"` // "exposure", "lan", "fritzbox", "network", "dns_privacy", "pcap"
 	Title          string `json:"title"`
 	Detail         string `json:"detail"`
 	Recommendation string `json:"recommendation"`
@@ -42,6 +42,7 @@ type PostureAnalysis struct {
 	ScannerEngine    string            `json:"scanner_engine"`
 	PortDistribution PortDistribution  `json:"port_distribution"`
 	RiskCounts       RiskCounts        `json:"risk_counts"`
+	HighRisks        []AnalysisInsight `json:"high_risks"`
 	Insights         []AnalysisInsight `json:"insights"`
 }
 
@@ -54,10 +55,34 @@ func BuildAnalysis(
 	externalConfigured bool,
 	recentPCAPs []store.PCAPInspection,
 ) PostureAnalysis {
+	return BuildFullAnalysis(
+		latestScan,
+		trackerSummary,
+		adguardConfigured,
+		adguardConnected,
+		externalConfigured,
+		recentPCAPs,
+		nil,
+		nil,
+	)
+}
+
+// BuildFullAnalysis evaluates public exposure, LAN device ports, FRITZ!Box port forwards, AdGuard DNS, and PCAPs.
+func BuildFullAnalysis(
+	latestScan *store.ExposureScanDetail,
+	trackerSummary *store.TrackerSummary,
+	adguardConfigured bool,
+	adguardConnected bool,
+	externalConfigured bool,
+	recentPCAPs []store.PCAPInspection,
+	latestLANAudit *store.LANAuditDetail,
+	latestFritz *store.FritzBoxSnapshot,
+) PostureAnalysis {
 	analysis := PostureAnalysis{
 		ExposureScore: 100,
 		PrivacyScore:  100,
 		ScannerEngine: "Built-in Go Fingerprinter",
+		HighRisks:     make([]AnalysisInsight, 0),
 		Insights:      make([]AnalysisInsight, 0),
 	}
 	if externalConfigured {
@@ -268,6 +293,110 @@ func BuildAnalysis(
 		}
 	}
 
+	// 4. Analyze Latest Full LAN Device & Port Audit
+	if latestLANAudit != nil {
+		lanCrit := 0
+		lanHigh := 0
+		for _, host := range latestLANAudit.Hosts {
+			hostLabel := firstNonEmpty(host.FritzName, firstNonEmpty(host.AdGuardLabel, firstNonEmpty(host.Hostname, host.IP)))
+			for _, p := range host.Ports {
+				if p.State != "open" {
+					continue
+				}
+				switch p.RiskLevel {
+				case "critical":
+					lanCrit++
+					analysis.RiskCounts.Critical++
+					analysis.ExposureScore -= 10
+					analysis.Insights = append(analysis.Insights, AnalysisInsight{
+						Severity:       "critical",
+						Category:       "lan",
+						Title:          fmt.Sprintf("Critical service %s (:%d) open on LAN device %s (%s)", firstNonEmpty(p.ServiceName, "tcp"), p.Port, hostLabel, host.IP),
+						Detail:         firstNonEmpty(p.RiskSummary, "High-impact administrative, database, or plaintext service reachable on the LAN."),
+						Recommendation: "Restrict access to localhost/VPN, disable unused daemons (Telnet/SMB/Docker API/DB), or firewall to trusted management IPs.",
+					})
+				case "high":
+					lanHigh++
+					analysis.RiskCounts.High++
+					analysis.ExposureScore -= 5
+					analysis.Insights = append(analysis.Insights, AnalysisInsight{
+						Severity:       "warning",
+						Category:       "lan",
+						Title:          fmt.Sprintf("High-risk port %s (:%d) open on LAN device %s (%s)", firstNonEmpty(p.ServiceName, "tcp"), p.Port, hostLabel, host.IP),
+						Detail:         firstNonEmpty(p.RiskSummary, "Potentially risky plaintext or sensitive service active on LAN."),
+						Recommendation: "Verify whether this service needs to listen on the LAN interface and switch to encrypted alternatives where possible.",
+					})
+				case "medium":
+					analysis.RiskCounts.Medium++
+				case "low":
+					analysis.RiskCounts.Low++
+				}
+			}
+		}
+
+		if latestLANAudit.Audit.UnseenAdGuardCount > 0 {
+			analysis.PrivacyScore -= 10
+			analysis.Insights = append(analysis.Insights, AnalysisInsight{
+				Severity:       "warning",
+				Category:       "lan",
+				Title:          fmt.Sprintf("%d LAN device(s) active on %s are unseen in AdGuard Home", latestLANAudit.Audit.UnseenAdGuardCount, latestLANAudit.Audit.CIDR),
+				Detail:         "Devices active on your network had zero DNS queries recorded in AdGuard Home (possible hardcoded DNS, DoH, or idle IoT).",
+				Recommendation: "Open LAN & FRITZ!Box to inspect which devices are missing from AdGuard Home and enforce FRITZ!Box DNS assignment.",
+			})
+		} else if lanCrit == 0 && lanHigh == 0 && latestLANAudit.Audit.HostCount > 0 {
+			analysis.Insights = append(analysis.Insights, AnalysisInsight{
+				Severity:       "good",
+				Category:       "lan",
+				Title:          fmt.Sprintf("LAN audit clean across %d active device(s)", latestLANAudit.Audit.HostCount),
+				Detail:         fmt.Sprintf("Scanned %s (%d open ports total, 0 critical/high-risk LAN services).", latestLANAudit.Audit.CIDR, latestLANAudit.Audit.OpenPortCount),
+				Recommendation: "Re-run LAN audit after adding new IoT, NAS, or smart-home devices.",
+			})
+		}
+	}
+
+	// 5. Analyze FRITZ!Box Port Forwarding & UPnP Pinholes
+	if latestFritz != nil {
+		enabledRules := 0
+		enabledUPnP := 0
+		for _, m := range latestFritz.PortMappings {
+			if !m.Enabled {
+				continue
+			}
+			enabledRules++
+			if m.IsUPnP {
+				enabledUPnP++
+			}
+		}
+		if enabledUPnP > 0 {
+			analysis.ExposureScore -= 15
+			analysis.RiskCounts.High += enabledUPnP
+			analysis.Insights = append(analysis.Insights, AnalysisInsight{
+				Severity:       "critical",
+				Category:       "fritzbox",
+				Title:          fmt.Sprintf("%d automatic UPnP port pinhole(s) active on FRITZ!Box", enabledUPnP),
+				Detail:         "LAN devices opened inbound router ports automatically via UPnP/PCP without manual review.",
+				Recommendation: "Disable 'Allow independent port sharing' (UPnP) per device in FRITZ!Box → Internet → Permit Access.",
+			})
+		}
+		if enabledRules > 0 {
+			analysis.Insights = append(analysis.Insights, AnalysisInsight{
+				Severity:       "warning",
+				Category:       "fritzbox",
+				Title:          fmt.Sprintf("%d enabled port-forwarding rule(s) on FRITZ!Box", enabledRules),
+				Detail:         fmt.Sprintf("Router %s (%s) exposes forwarded internal ports to WAN IP %s.", firstNonEmpty(latestFritz.ModelName, "FRITZ!Box"), latestFritz.FirmwareVersion, firstNonEmpty(latestFritz.ExternalIPv4, "unknown")),
+				Recommendation: "Review each rule in LAN & FRITZ!Box and prefer FRITZ!Box WireGuard VPN over direct port forwards.",
+			})
+		} else if latestFritz.Status == "ok" {
+			analysis.Insights = append(analysis.Insights, AnalysisInsight{
+				Severity:       "good",
+				Category:       "fritzbox",
+				Title:          "Zero active port-forwarding / UPnP rules on FRITZ!Box",
+				Detail:         fmt.Sprintf("%s (FRITZ!OS %s) has no enabled inbound port shares.", firstNonEmpty(latestFritz.ModelName, "FRITZ!Box"), latestFritz.FirmwareVersion),
+				Recommendation: "Keep automatic UPnP port sharing disabled.",
+			})
+		}
+	}
+
 	analysis.ExposureScore = clampScore(analysis.ExposureScore)
 	analysis.PrivacyScore = clampScore(analysis.PrivacyScore)
 	analysis.Score = clampScore((analysis.ExposureScore*6 + analysis.PrivacyScore*4) / 10)
@@ -277,6 +406,12 @@ func BuildAnalysis(
 	sort.SliceStable(analysis.Insights, func(i, j int) bool {
 		return severityRank[analysis.Insights[i].Severity] < severityRank[analysis.Insights[j].Severity]
 	})
+
+	for _, ins := range analysis.Insights {
+		if ins.Severity == "critical" || ins.Severity == "warning" {
+			analysis.HighRisks = append(analysis.HighRisks, ins)
+		}
+	}
 
 	return analysis
 }

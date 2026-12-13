@@ -16,6 +16,7 @@ import (
 
 	"github.com/netwatch/netwatch/internal/config"
 	"github.com/netwatch/netwatch/internal/exposure"
+	"github.com/netwatch/netwatch/internal/fritzbox"
 	"github.com/netwatch/netwatch/internal/pcap"
 	"github.com/netwatch/netwatch/internal/store"
 	"github.com/netwatch/netwatch/internal/tracker"
@@ -44,9 +45,10 @@ func newTestServer(t *testing.T, maxUploadMB int) (*Server, *store.Store) {
 	cat := tracker.NewCategorizer(rules)
 	exp := exposure.NewService(st, cfg.Exposure, nil)
 	trk := tracker.NewService(st, cfg.AdGuard, cat, nil)
+	fb := fritzbox.NewService(st, cfg.FritzBox, nil)
 	ins := pcap.NewInspector(st, cat, nil)
 
-	return NewServer(cfg, st, exp, trk, ins, web.StaticFS(), nil), st
+	return NewServer(cfg, st, exp, trk, fb, ins, web.StaticFS(), nil), st
 }
 
 func fetchCSRF(t *testing.T, h http.Handler) (*http.Cookie, string) {
@@ -259,6 +261,69 @@ func TestScannerStatusAndDiscover(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &dResp)
 	if len(dResp.Hosts) != 2 || !dResp.Hosts[0].SeenInAdGuard || dResp.Hosts[1].SeenInAdGuard {
 		t.Fatalf("unexpected enriched discover hosts: %+v", dResp.Hosts)
+	}
+}
+
+func TestLANAuditEndpoint(t *testing.T) {
+	srv, st := newTestServer(t, 5)
+	ctx := context.Background()
+	_ = st.UpsertClient(ctx, store.ClientInfo{ClientIP: "192.168.178.10", DisplayName: "RezaNAS"})
+
+	mockRunner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/audit-lan" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(runnerAuditLANResponse{
+			CIDR:        "192.168.178.0/24",
+			RunnerLabel: "docker-nmap",
+			Hosts: []runnerAuditedHost{
+				{
+					IP:       "192.168.178.10",
+					Hostname: "nas.local",
+					Status:   "up",
+					Ports: []runnerAuditedPort{
+						{Port: 445, Protocol: "tcp", State: "open", ServiceName: "microsoft-ds"},
+					},
+				},
+				{
+					IP:     "192.168.178.99",
+					Status: "up",
+					Ports:  []runnerAuditedPort{},
+				},
+			},
+		})
+	}))
+	defer mockRunner.Close()
+
+	srv.cfg.Exposure.ExternalScannerURL = mockRunner.URL + "/scan"
+	srv.cfg.Exposure.LANSubnet = "192.168.178.0/24"
+	h := srv.Handler()
+	cookie, token := fetchCSRF(t, h)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/lan/audit", strings.NewReader(`{}`))
+	req.AddCookie(cookie)
+	req.Header.Set(csrfHeaderName, token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/lan/audit = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var detail store.LANAuditDetail
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+	if detail.Audit.HostCount != 2 || detail.Audit.HighRiskCount != 1 || detail.Audit.UnseenAdGuardCount != 1 {
+		t.Fatalf("unexpected LAN audit summary: %+v", detail.Audit)
+	}
+
+	// Verify /api/analysis picks up the critical LAN port in HighRisks
+	req = httptest.NewRequest(http.MethodGet, "/api/analysis", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var analysis exposure.PostureAnalysis
+	_ = json.Unmarshal(rec.Body.Bytes(), &analysis)
+	if len(analysis.HighRisks) == 0 || analysis.RiskCounts.Critical == 0 {
+		t.Fatalf("expected critical LAN risk in analysis.HighRisks, got %+v", analysis)
 	}
 }
 

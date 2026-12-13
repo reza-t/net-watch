@@ -644,6 +644,58 @@ func (s *Store) GetKnownClientIPs(ctx context.Context) (map[string]string, error
 	return out, eRows.Err()
 }
 
+// GetClientActivity24h returns display name, 24h query count, and 24h DoH hits keyed by client IP.
+func (s *Store) GetClientActivity24h(ctx context.Context, since time.Time) (map[string]ClientActivity, error) {
+	out := make(map[string]ClientActivity)
+
+	cRows, err := s.db.QueryContext(ctx, `
+		SELECT client_ip, COALESCE(NULLIF(display_name, ''), NULLIF(hostname, ''), client_ip)
+		FROM clients`)
+	if err != nil {
+		return nil, fmt.Errorf("query clients for activity: %w", err)
+	}
+	defer cRows.Close()
+	for cRows.Next() {
+		var ip, name string
+		if err := cRows.Scan(&ip, &name); err == nil && ip != "" {
+			out[ip] = ClientActivity{DisplayName: name}
+		}
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+
+	sinceStr := formatTimeRFC3339(since)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			client_ip,
+			COALESCE(NULLIF(MAX(client_name), ''), client_ip),
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN is_doh_bypass = 1 THEN 1 ELSE 0 END), 0)
+		FROM tracker_events
+		WHERE queried_at >= ?
+		GROUP BY client_ip`, sinceStr)
+	if err != nil {
+		return nil, fmt.Errorf("query client 24h activity: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ip, name string
+		var total, doh int64
+		if err := rows.Scan(&ip, &name, &total, &doh); err != nil {
+			return nil, err
+		}
+		act := out[ip]
+		if act.DisplayName == "" {
+			act.DisplayName = name
+		}
+		act.Total24h = total
+		act.DoHHits24h = doh
+		out[ip] = act
+	}
+	return out, rows.Err()
+}
+
 // LookupDomainsInAdGuard checks which of the given hostnames appeared in AdGuard query logs within [from, to].
 func (s *Store) LookupDomainsInAdGuard(ctx context.Context, domains []string, from, to time.Time) (map[string]bool, error) {
 	seen := make(map[string]bool, len(domains))

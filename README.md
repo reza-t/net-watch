@@ -61,9 +61,15 @@ ADGUARD_PASSWORD=your-adguard-password
 # Uncomment if AdGuard uses HTTPS with a self-signed LAN certificate:
 # ADGUARD_TLS_INSECURE_SKIP_VERIFY=true
 
-# Optional router/gateway & LAN subnet for Nmap host discovery
+# Optional router & LAN subnet for Nmap host discovery
 GATEWAY_HOST=fritz.box
 LAN_SUBNET=192.168.178.0/24
+
+# Optional FRITZ!Box TR-064 audit (port forwards, UPnP pinholes, LAN hosts)
+FRITZBOX_URL=https://192.168.178.1:49443
+FRITZBOX_USERNAME=your-fritzbox-user
+FRITZBOX_PASSWORD=your-fritzbox-password
+FRITZBOX_TLS_INSECURE_SKIP_VERIFY=true
 
 # Shared token between netwatch and nmap-runner (change for production)
 EXTERNAL_SCANNER_TOKEN=change-this-random-token

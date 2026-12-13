@@ -72,6 +72,33 @@ type discoverResponse struct {
 	Hosts       []discoveredHost `json:"hosts"`
 }
 
+type auditLANRequest struct {
+	CIDR     string `json:"cidr"`
+	Ports    []int  `json:"ports"`
+	MaxHosts int    `json:"max_hosts"`
+}
+
+type auditedHost struct {
+	IP       string        `json:"ip"`
+	Hostname string        `json:"hostname,omitempty"`
+	MAC      string        `json:"mac,omitempty"`
+	Vendor   string        `json:"vendor,omitempty"`
+	Status   string        `json:"status"`
+	Ports    []portFinding `json:"ports"`
+}
+
+type auditLANResponse struct {
+	CIDR        string        `json:"cidr"`
+	RunnerLabel string        `json:"runner_label"`
+	Hosts       []auditedHost `json:"hosts"`
+}
+
+var defaultLANAuditPorts = []int{
+	21, 22, 23, 53, 80, 139, 443, 445, 548, 554, 1883,
+	2375, 3000, 3306, 3389, 5000, 5001, 5432, 5900, 6379,
+	8080, 8123, 8443, 8888, 9000,
+}
+
 type nmapRunXML struct {
 	Hosts []nmapHostXML `xml:"host"`
 }
@@ -152,12 +179,13 @@ func main() {
 			"nmap_available": err == nil,
 			"nmap_version":   nmapVer,
 			"runner_label":   runnerLabel,
-			"tools":          []string{"nmap", "tls-audit", "http-headers", "lan-discovery"},
+			"tools":          []string{"nmap", "tls-audit", "http-headers", "lan-discovery", "lan-port-audit"},
 		})
 	})
 
 	mux.HandleFunc("/scan", handleScan(token, runnerLabel, runNmapCommand, exposure.FingerprintOpenPort, logger))
 	mux.HandleFunc("/discover", handleDiscover(token, runnerLabel, runNmapDiscoverCommand, logger))
+	mux.HandleFunc("/audit-lan", handleAuditLAN(token, runnerLabel, runNmapDiscoverCommand, runNmapLANPortsCommand, exposure.FingerprintOpenPort, logger))
 
 	srv := &http.Server{
 		Addr:              bindAddr,
@@ -186,6 +214,7 @@ func main() {
 type nmapExecFn func(ctx context.Context, host string, ports []int, timeoutMs int64) ([]byte, error)
 type enrichOpenFn func(ctx context.Context, host string, port int, timeout time.Duration) exposure.ServiceFingerprint
 type nmapDiscoverFn func(ctx context.Context, cidr string) ([]byte, error)
+type nmapLANPortsFn func(ctx context.Context, ips []string, ports []int) ([]byte, error)
 
 func checkBearerToken(r *http.Request, token string) bool {
 	if token == "" {
@@ -319,6 +348,209 @@ func handleDiscover(token, runnerLabel string, execFn nmapDiscoverFn, logger *sl
 			Hosts:       hosts,
 		})
 	}
+}
+
+func handleAuditLAN(token, runnerLabel string, discoverFn nmapDiscoverFn, scanPortsFn nmapLANPortsFn, enrichFn enrichOpenFn, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		if !checkBearerToken(r, token) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		var req auditLANRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
+			return
+		}
+		prefix, err := ValidatePrivateCIDR(req.CIDR)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		ports := req.Ports
+		if len(ports) == 0 {
+			ports = defaultLANAuditPorts
+		}
+		if len(ports) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ports must contain at most 64 entries for LAN audit"})
+			return
+		}
+		for _, p := range ports {
+			if p < 1 || p > 65535 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid port %d", p)})
+				return
+			}
+		}
+
+		maxHosts := req.MaxHosts
+		if maxHosts <= 0 || maxHosts > 128 {
+			maxHosts = 64
+		}
+
+		discXML, err := discoverFn(r.Context(), prefix.String())
+		if err != nil {
+			logger.Error("nmap LAN discovery failed", "cidr", prefix.String(), "error", err.Error())
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "nmap discovery failed: " + err.Error()})
+			return
+		}
+		discHosts, err := parseNmapDiscoverXML(discXML)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to parse nmap discovery output"})
+			return
+		}
+		if len(discHosts) > maxHosts {
+			discHosts = discHosts[:maxHosts]
+		}
+
+		audited := make([]auditedHost, 0, len(discHosts))
+		ips := make([]string, 0, len(discHosts))
+		hostIdxByIP := make(map[string]int, len(discHosts))
+		for _, h := range discHosts {
+			hostIdxByIP[h.IP] = len(audited)
+			audited = append(audited, auditedHost{
+				IP:       h.IP,
+				Hostname: h.Hostname,
+				MAC:      h.MAC,
+				Vendor:   h.Vendor,
+				Status:   h.Status,
+				Ports:    make([]portFinding, 0),
+			})
+			ips = append(ips, h.IP)
+		}
+
+		if len(ips) > 0 {
+			scanXML, err := scanPortsFn(r.Context(), ips, ports)
+			if err != nil {
+				logger.Error("nmap LAN port audit failed", "cidr", prefix.String(), "hosts", len(ips), "error", err.Error())
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "nmap LAN port audit failed: " + err.Error()})
+				return
+			}
+			portsByIP, err := parseNmapMultiHostOpenXML(scanXML)
+			if err != nil {
+				logger.Error("failed to parse nmap LAN port audit XML", "cidr", prefix.String(), "error", err.Error())
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to parse nmap LAN port output"})
+				return
+			}
+			for ip, openPorts := range portsByIP {
+				idx, ok := hostIdxByIP[ip]
+				if !ok {
+					continue
+				}
+				if enrichFn != nil {
+					for i := range openPorts {
+						fp := enrichFn(r.Context(), ip, openPorts[i].Port, 1000*time.Millisecond)
+						if openPorts[i].ServiceName == "" && fp.ServiceName != "" {
+							openPorts[i].ServiceName = fp.ServiceName
+						}
+						if openPorts[i].ServiceVersion == "" && fp.ServiceVersion != "" {
+							openPorts[i].ServiceVersion = fp.ServiceVersion
+						}
+						openPorts[i].Banner = fp.Banner
+						openPorts[i].TLSInfo = fp.TLSInfo
+					}
+				}
+				audited[idx].Ports = openPorts
+			}
+		}
+
+		writeJSON(w, http.StatusOK, auditLANResponse{
+			CIDR:        prefix.String(),
+			RunnerLabel: runnerLabel,
+			Hosts:       audited,
+		})
+	}
+}
+
+func runNmapLANPortsCommand(ctx context.Context, ips []string, ports []int) ([]byte, error) {
+	portStrs := make([]string, len(ports))
+	for i, p := range ports {
+		portStrs[i] = strconv.Itoa(p)
+	}
+	args := []string{
+		"-sT",
+		"-sV",
+		"--version-light",
+		"-Pn",
+		"-n",
+		"-T4",
+		"--open",
+		"--max-retries", "1",
+		"--host-timeout", "15s",
+		"-p", strings.Join(portStrs, ","),
+		"-oX", "-",
+	}
+	if len(ips) > 0 && strings.Contains(ips[0], ":") {
+		args = append(args, "-6")
+	}
+	args = append(args, ips...)
+
+	runCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "nmap", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+func parseNmapMultiHostOpenXML(raw []byte) (map[string][]portFinding, error) {
+	var run nmapRunXML
+	if err := xml.Unmarshal(raw, &run); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]portFinding, len(run.Hosts))
+	for _, host := range run.Hosts {
+		var ip string
+		for _, a := range host.Addresses {
+			if a.AddrType == "ipv4" || a.AddrType == "ipv6" {
+				ip = a.Addr
+				break
+			}
+		}
+		if ip == "" {
+			continue
+		}
+		findings := make([]portFinding, 0)
+		for _, p := range host.Ports.Ports {
+			if normalizeNmapState(p.State.State) != "open" {
+				continue
+			}
+			verParts := make([]string, 0, 3)
+			if p.Service.Product != "" {
+				verParts = append(verParts, p.Service.Product)
+			}
+			if p.Service.Version != "" {
+				verParts = append(verParts, p.Service.Version)
+			}
+			if p.Service.ExtraInfo != "" {
+				verParts = append(verParts, p.Service.ExtraInfo)
+			}
+			proto := p.Protocol
+			if proto == "" {
+				proto = "tcp"
+			}
+			findings = append(findings, portFinding{
+				TargetLabel:    "lan_host",
+				TargetHost:     ip,
+				Port:           p.PortID,
+				Protocol:       proto,
+				State:          "open",
+				ServiceName:    p.Service.Name,
+				ServiceVersion: strings.Join(verParts, " "),
+				Note:           "Open port discovered on LAN device.",
+			})
+		}
+		out[ip] = findings
+	}
+	return out, nil
 }
 
 // ValidatePrivateCIDR allows only bounded RFC1918 / ULA LAN ranges for host discovery.

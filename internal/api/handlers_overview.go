@@ -15,9 +15,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"time":    time.Now().UTC().Format(time.RFC3339),
-		"adguard": s.tracker.Status(),
+		"status":   "ok",
+		"time":     time.Now().UTC().Format(time.RFC3339),
+		"adguard":  s.tracker.Status(),
+		"fritzbox": s.fritzbox.Status(),
 	})
 }
 
@@ -26,7 +27,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	latestScan, trackerSummary, recentPCAPs, analysis, err := s.gatherPostureSnapshot(r.Context())
+	snap, err := s.gatherPostureSnapshot(r.Context())
 	if err != nil {
 		s.logger.Error("failed to build overview posture snapshot",
 			"component", "api",
@@ -38,13 +39,17 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"latest_scan":        latestScan,
-		"tracker_summary":    trackerSummary,
+		"latest_scan":        snap.latestScan,
+		"latest_lan_audit":   snap.latestLANAudit,
+		"latest_fritzbox":    snap.latestFritz,
+		"fritzbox_status":    s.fritzbox.Status(),
+		"tracker_summary":    snap.trackerSummary,
 		"adguard_status":     s.tracker.Status(),
-		"recent_inspections": recentPCAPs,
-		"analysis":           analysis,
+		"recent_inspections": snap.recentPCAPs,
+		"analysis":           snap.analysis,
 		"config": map[string]any{
 			"gateway_host":                s.cfg.Exposure.GatewayHost,
+			"lan_subnet":                  s.cfg.Exposure.LANSubnet,
 			"external_scanner_configured": s.cfg.Exposure.ExternalScannerURL != "",
 			"pcap_max_upload_mb":          s.cfg.PCAP.MaxUploadMB,
 			"default_scan_ports":          s.cfg.Exposure.ScanPorts,
@@ -57,7 +62,7 @@ func (s *Server) handleAnalysis(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	_, _, _, analysis, err := s.gatherPostureSnapshot(r.Context())
+	snap, err := s.gatherPostureSnapshot(r.Context())
 	if err != nil {
 		s.logger.Error("failed to compute security posture analysis",
 			"component", "api",
@@ -67,28 +72,34 @@ func (s *Server) handleAnalysis(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, analysis)
+	writeJSON(w, http.StatusOK, snap.analysis)
 }
 
-func (s *Server) gatherPostureSnapshot(ctx context.Context) (
-	*store.ExposureScanDetail,
-	*store.TrackerSummary,
-	[]store.PCAPInspection,
-	exposure.PostureAnalysis,
-	error,
-) {
-	latestScan, err := s.store.GetLatestExposureScan(ctx, "")
+type postureSnapshot struct {
+	latestScan     *store.ExposureScanDetail
+	latestLANAudit *store.LANAuditDetail
+	latestFritz    *store.FritzBoxSnapshot
+	trackerSummary *store.TrackerSummary
+	recentPCAPs    []store.PCAPInspection
+	analysis       exposure.PostureAnalysis
+}
+
+func (s *Server) gatherPostureSnapshot(ctx context.Context) (postureSnapshot, error) {
+	var out postureSnapshot
+	var err error
+
+	out.latestScan, err = s.store.GetLatestExposureScan(ctx, "")
 	if err != nil {
-		return nil, nil, nil, exposure.PostureAnalysis{}, err
+		return out, err
 	}
 
 	since24h := time.Now().UTC().Add(-24 * time.Hour)
-	trackerSummary, err := s.store.GetTrackerSummary(ctx, since24h)
+	out.trackerSummary, err = s.store.GetTrackerSummary(ctx, since24h)
 	if err != nil {
-		return nil, nil, nil, exposure.PostureAnalysis{}, err
+		return out, err
 	}
 
-	recentPCAPs, err := s.store.ListPCAPInspections(ctx, 5)
+	out.recentPCAPs, err = s.store.ListPCAPInspections(ctx, 5)
 	if err != nil {
 		s.logger.Warn("failed to load recent PCAP inspections for overview",
 			"component", "api",
@@ -97,15 +108,27 @@ func (s *Server) gatherPostureSnapshot(ctx context.Context) (
 		)
 	}
 
+	out.latestLANAudit, err = s.store.GetLatestLANAudit(ctx)
+	if err != nil {
+		s.logger.Warn("failed to load latest LAN audit for overview", "component", "api", "error", err.Error())
+	}
+
+	out.latestFritz, err = s.store.GetLatestFritzBoxSnapshot(ctx)
+	if err != nil {
+		s.logger.Warn("failed to load latest FRITZ!Box snapshot for overview", "component", "api", "error", err.Error())
+	}
+
 	agStatus := s.tracker.Status()
-	analysis := exposure.BuildAnalysis(
-		latestScan,
-		trackerSummary,
+	out.analysis = exposure.BuildFullAnalysis(
+		out.latestScan,
+		out.trackerSummary,
 		agStatus.Configured,
 		agStatus.Connected,
 		s.cfg.Exposure.ExternalScannerURL != "",
-		recentPCAPs,
+		out.recentPCAPs,
+		out.latestLANAudit,
+		out.latestFritz,
 	)
 
-	return latestScan, trackerSummary, recentPCAPs, analysis, nil
+	return out, nil
 }

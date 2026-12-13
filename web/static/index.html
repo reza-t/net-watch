@@ -17,12 +17,14 @@
     </div>
     <nav class="tabs" role="tablist" aria-label="Main navigation">
       <button class="tab active" data-view="overview" role="tab" aria-selected="true">Overview</button>
+      <button class="tab" data-view="lan" role="tab" aria-selected="false">LAN &amp; FRITZ!Box</button>
       <button class="tab" data-view="exposure" role="tab" aria-selected="false">Exposure</button>
       <button class="tab" data-view="trackers" role="tab" aria-selected="false">Trackers &amp; Devices</button>
       <button class="tab" data-view="pcap" role="tab" aria-selected="false">PCAP Check</button>
     </nav>
     <div class="header-status" id="header-status" style="display:flex;gap:8px;flex-wrap:wrap">
       <span class="pill pill-info" id="tools-pill">Tools: Built-in Go</span>
+      <span class="pill pill-muted" id="fritzbox-pill">FRITZ!Box: checking…</span>
       <span class="pill pill-muted" id="adguard-pill">AdGuard: checking…</span>
     </div>
   </header>
@@ -32,6 +34,8 @@
 
     <!-- OVERVIEW VIEW -->
     <section id="view-overview" class="view active">
+      <article class="card high-risk-spotlight" id="overview-high-risks"></article>
+
       <div class="grid two-col posture-grid">
         <article class="card posture-hero" id="overview-posture-hero"></article>
         <article class="card">
@@ -80,6 +84,65 @@
           <div id="overview-categories" class="stack-sm"></div>
         </article>
       </div>
+    </section>
+
+    <!-- LAN & FRITZ!BOX VIEW -->
+    <section id="view-lan" class="view">
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>Full LAN Network &amp; Device Port Audit (Nmap)</h2>
+            <p class="muted" style="margin:2px 0 0" id="lan-audit-meta">Discovers every active device on your LAN, scans open ports + versions/TLS/HTTP headers, and cross-references AdGuard Home &amp; FRITZ!Box.</p>
+          </div>
+          <div class="actions" id="lan-port-presets">
+            <button type="button" class="btn btn-sm btn-ghost" data-lan-ports="21,22,23,53,80,139,443,445,548,554,1883,2375,3000,3306,3389,5000,5001,5432,5900,6379,8080,8123,8443,8888,9000">Security Critical (25)</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-lan-ports="22,80,443,3000,5000,5001,8080,8123,8443,9000">Web &amp; NAS Admin</button>
+          </div>
+        </div>
+        <form id="lan-audit-form" class="form-row">
+          <label class="field field-sm">
+            <span>LAN Subnet (CIDR)</span>
+            <input type="text" id="lan-audit-cidr" placeholder="192.168.178.0/24" />
+          </label>
+          <label class="field">
+            <span>Ports to Audit per Device</span>
+            <input type="text" id="lan-audit-ports" value="21,22,23,53,80,139,443,445,548,554,1883,2375,3000,3306,3389,5000,5001,5432,5900,6379,8080,8123,8443,8888,9000" />
+          </label>
+          <div class="field field-btn">
+            <button type="submit" class="btn btn-primary" id="run-lan-audit-btn">Scan All LAN Devices &amp; Ports</button>
+          </div>
+        </form>
+      </article>
+
+      <div class="grid stats-grid" id="lan-audit-cards"></div>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>LAN Devices &amp; Open Ports</h2>
+          <div class="actions">
+            <select id="lan-risk-filter">
+              <option value="all">All Devices</option>
+              <option value="high">Critical / High Risk Only</option>
+              <option value="open">Has Open Ports</option>
+              <option value="unseen">Unseen in AdGuard</option>
+            </select>
+            <input type="search" id="lan-search-input" placeholder="Search IP, hostname, port, vendor" style="min-width:210px" />
+          </div>
+        </div>
+        <div class="table-wrap" id="lan-hosts-table" style="max-height:560px"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>FRITZ!Box Router &amp; Port Forwarding Audit</h2>
+            <p class="muted" style="margin:2px 0 0" id="fritzbox-meta">Reads external IP, manual port forwards, automatic UPnP pinholes, and router host list via TR-064.</p>
+          </div>
+          <button type="button" class="btn btn-sm" id="sync-fritzbox-btn">Sync FRITZ!Box Now</button>
+        </div>
+        <div id="fritzbox-summary" class="stack-sm" style="margin-bottom:12px"></div>
+        <div class="table-wrap" id="fritzbox-mappings-table"></div>
+      </article>
     </section>
 
     <!-- EXPOSURE VIEW -->

@@ -14,6 +14,7 @@ import (
 	"github.com/netwatch/netwatch/internal/api"
 	"github.com/netwatch/netwatch/internal/config"
 	"github.com/netwatch/netwatch/internal/exposure"
+	"github.com/netwatch/netwatch/internal/fritzbox"
 	"github.com/netwatch/netwatch/internal/pcap"
 	"github.com/netwatch/netwatch/internal/store"
 	"github.com/netwatch/netwatch/internal/tracker"
@@ -79,9 +80,10 @@ func main() {
 	categorizer := tracker.NewCategorizer(rules)
 	exposureSvc := exposure.NewService(st, cfg.Exposure, logger)
 	trackerSvc := tracker.NewService(st, cfg.AdGuard, categorizer, logger)
+	fritzSvc := fritzbox.NewService(st, cfg.FritzBox, logger)
 	pcapInspector := pcap.NewInspector(st, categorizer, logger)
 
-	srv := api.NewServer(cfg, st, exposureSvc, trackerSvc, pcapInspector, web.StaticFS(), logger)
+	srv := api.NewServer(cfg, st, exposureSvc, trackerSvc, fritzSvc, pcapInspector, web.StaticFS(), logger)
 
 	httpServer := &http.Server{
 		Addr:              cfg.Server.BindAddr,
@@ -91,7 +93,7 @@ func main() {
 	}
 
 	var bgWG sync.WaitGroup
-	bgWG.Add(2)
+	bgWG.Add(3)
 	go func() {
 		defer bgWG.Done()
 		exposureSvc.StartBackgroundLoop(ctx)
@@ -99,6 +101,10 @@ func main() {
 	go func() {
 		defer bgWG.Done()
 		trackerSvc.StartBackgroundLoop(ctx)
+	}()
+	go func() {
+		defer bgWG.Done()
+		fritzSvc.StartBackgroundLoop(ctx)
 	}()
 
 	errCh := make(chan error, 1)

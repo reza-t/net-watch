@@ -11,6 +11,7 @@ import (
 
 	"github.com/netwatch/netwatch/internal/config"
 	"github.com/netwatch/netwatch/internal/exposure"
+	"github.com/netwatch/netwatch/internal/fritzbox"
 	"github.com/netwatch/netwatch/internal/pcap"
 	"github.com/netwatch/netwatch/internal/store"
 	"github.com/netwatch/netwatch/internal/tracker"
@@ -22,6 +23,7 @@ type Server struct {
 	store     *store.Store
 	exposure  *exposure.Service
 	tracker   *tracker.Service
+	fritzbox  *fritzbox.Service
 	inspector *pcap.Inspector
 	logger    *slog.Logger
 	staticFS  fs.FS
@@ -34,6 +36,7 @@ func NewServer(
 	st *store.Store,
 	exp *exposure.Service,
 	trk *tracker.Service,
+	fb *fritzbox.Service,
 	ins *pcap.Inspector,
 	staticFS fs.FS,
 	logger *slog.Logger,
@@ -41,11 +44,15 @@ func NewServer(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if fb == nil {
+		fb = fritzbox.NewService(st, cfg.FritzBox, logger)
+	}
 	s := &Server{
 		cfg:       cfg,
 		store:     st,
 		exposure:  exp,
 		tracker:   trk,
+		fritzbox:  fb,
 		inspector: ins,
 		logger:    logger,
 		staticFS:  staticFS,
@@ -62,6 +69,10 @@ func NewServer(
 	mux.HandleFunc("/api/exposure/scans/", s.handleExposureScanByID)
 	mux.HandleFunc("/api/scanner/status", s.handleScannerStatus)
 	mux.HandleFunc("/api/scanner/discover", s.handleScannerDiscover)
+	mux.HandleFunc("/api/lan/audit", s.handleLANAudits)
+	mux.HandleFunc("/api/lan/audit/", s.handleLANAuditByID)
+	mux.HandleFunc("/api/fritzbox/status", s.handleFritzBoxStatus)
+	mux.HandleFunc("/api/fritzbox/sync", s.handleFritzBoxSync)
 
 	mux.HandleFunc("/api/trackers/summary", s.handleTrackerSummary)
 	mux.HandleFunc("/api/trackers/events", s.handleTrackerEvents)

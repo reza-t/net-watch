@@ -45,5 +45,12 @@ adguard:
   poll_interval: "60s"
   query_limit: 1000
 
+fritzbox:
+  url: "" # e.g. "https://192.168.178.1:49443" or "http://192.168.178.1:49000"
+  username: ""
+  password: "" # prefer setting FRITZBOX_PASSWORD in env/.env
+  tls_insecure_skip_verify: false
+  poll_interval: "15m"
+
 pcap:
   max_upload_mb: 25
