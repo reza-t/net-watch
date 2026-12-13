@@ -380,7 +380,45 @@
     <section id="view-pcap" class="view">
       <article class="card">
         <div class="card-header">
-          <h2>FRITZ!Box / Router Packet Capture Inspector</h2>
+          <h2>Auto-Capture Directly from FRITZ!Box</h2>
+          <div class="actions">
+            <span class="pill pill-muted" id="pcap-fb-status-pill">Checking FRITZ!Box…</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="pcap-refresh-ifaces-btn">Refresh Interfaces</button>
+          </div>
+        </div>
+        <form id="pcap-capture-form" class="form-row">
+          <label class="field">
+            <span>FRITZ!Box Interface</span>
+            <select id="pcap-capture-iface">
+              <option value="1-lan">LAN Bridge (1-lan)</option>
+              <option value="2-1">Internet / WAN Uplink (2-1)</option>
+            </select>
+          </label>
+          <label class="field field-sm hidden" id="pcap-custom-iface-wrap">
+            <span>Custom Interface ID</span>
+            <input type="text" id="pcap-capture-custom-iface" placeholder="e.g. 1-lan or 2-1" />
+          </label>
+          <label class="field field-sm">
+            <span>Capture Duration</span>
+            <select id="pcap-capture-duration">
+              <option value="10">10s (Quick)</option>
+              <option value="15" selected>15s (Default)</option>
+              <option value="30">30s (Standard)</option>
+              <option value="60">60s (Deep)</option>
+              <option value="90">90s (Extended)</option>
+            </select>
+          </label>
+          <div class="field field-btn">
+            <button type="submit" class="btn btn-primary" id="pcap-capture-btn">Capture &amp; Inspect Now</button>
+          </div>
+        </form>
+        <p class="muted" id="pcap-capture-note" style="margin:8px 0 0;font-size:12px">Uses your configured FRITZ!Box credentials to stream a timed capture in memory, inspect DNS/DoT/SNI bypasses, and load results automatically.</p>
+        <div id="pcap-capture-progress" class="callout card hidden" style="margin-top:10px;padding:10px"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-header">
+          <h2>FRITZ!Box / Router Packet Capture Inspector (Manual Upload)</h2>
           <span class="muted" id="pcap-limit-label">Pure-Go metadata inspection</span>
         </div>
         <div id="pcap-dropzone" class="dropzone" tabindex="0">

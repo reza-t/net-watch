@@ -374,6 +374,141 @@ func TestPCAPUploadLimitAndInspection(t *testing.T) {
 	}
 }
 
+func TestPCAPFritzBoxLiveCaptureEndpoint(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "fb_api.db"), nil)
+	if err != nil {
+		t.Fatalf("store.Open(): %v", err)
+	}
+	defer st.Close()
+	_ = st.SeedDefaultRules(ctx, tracker.DefaultRules())
+	rules, _ := st.ListRules(ctx)
+
+	sampleModified := buildModifiedTestPCAP(time.Now().UTC())
+	mockFB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login_sid.lua":
+			if r.URL.Query().Get("logout") == "1" {
+				_, _ = w.Write([]byte(`<SessionInfo><SID>0000000000000000</SID></SessionInfo>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<SessionInfo><SID>deadbeefcafebabe</SID><BlockTime>0</BlockTime></SessionInfo>`))
+		case "/capture.lua":
+			_, _ = w.Write([]byte(`<table><tr><th>LAN Bridge</th><td><button value="1-lan">Start</button></td></tr></table>`))
+		case "/cgi-bin/capture_notimeout":
+			if r.URL.Query().Get("capture") == "Start" {
+				_, _ = w.Write(sampleModified)
+				return
+			}
+			_, _ = w.Write([]byte("ok"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockFB.Close()
+
+	cfg := config.Default()
+	cfg.PCAP.MaxUploadMB = 5
+	cfg.FritzBox.URL = mockFB.URL
+	cfg.FritzBox.Username = "netwatch"
+	cfg.FritzBox.Password = "pw"
+
+	cat := tracker.NewCategorizer(rules)
+	srv := NewServer(
+		cfg,
+		st,
+		exposure.NewService(st, cfg.Exposure, nil),
+		tracker.NewService(st, cfg.AdGuard, cat, nil),
+		fritzbox.NewService(st, cfg.FritzBox, nil),
+		pcap.NewInspector(st, cat, nil),
+		web.StaticFS(),
+		nil,
+	)
+	h := srv.Handler()
+	cookie, token := fetchCSRF(t, h)
+
+	// 1. GET /api/pcap/fritzbox/interfaces discovers interfaces from capture.lua
+	req := httptest.NewRequest(http.MethodGet, "/api/pcap/fritzbox/interfaces", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/pcap/fritzbox/interfaces = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ifaceResp struct {
+		Configured bool                       `json:"configured"`
+		Discovered bool                       `json:"discovered"`
+		Interfaces []fritzbox.CaptureInterface `json:"interfaces"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ifaceResp); err != nil {
+		t.Fatalf("decode interfaces response: %v", err)
+	}
+	if !ifaceResp.Configured || !ifaceResp.Discovered || len(ifaceResp.Interfaces) != 1 || ifaceResp.Interfaces[0].ID != "1-lan" {
+		t.Fatalf("unexpected interfaces payload: %+v", ifaceResp)
+	}
+
+	// 2. CSRF protection enforced on POST /api/pcap/capture
+	req = httptest.NewRequest(http.MethodPost, "/api/pcap/capture", strings.NewReader(`{"interface":"1-lan","duration_seconds":10}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without CSRF token, got %d", rec.Code)
+	}
+
+	// 3. Invalid duration or interface returns 400
+	for _, badBody := range []string{
+		`{"interface":"1-lan","duration_seconds":2}`,
+		`{"interface":"1-lan;rm -rf","duration_seconds":10}`,
+	} {
+		req = httptest.NewRequest(http.MethodPost, "/api/pcap/capture", strings.NewReader(badBody))
+		req.AddCookie(cookie)
+		req.Header.Set(csrfHeaderName, token)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for body %s, got %d: %s", badBody, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Successful live capture & inspection
+	req = httptest.NewRequest(http.MethodPost, "/api/pcap/capture", strings.NewReader(`{"interface":"1-lan","duration_seconds":5}`))
+	req.AddCookie(cookie)
+	req.Header.Set(csrfHeaderName, token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/pcap/capture = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var capResp struct {
+		Inspection store.PCAPInspection `json:"inspection"`
+		Findings   []store.PCAPFinding  `json:"findings"`
+		Capture    struct {
+			Interface     string `json:"interface"`
+			BytesCaptured int    `json:"bytes_captured"`
+		} `json:"capture"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &capResp); err != nil {
+		t.Fatalf("decode capture response: %v", err)
+	}
+	if capResp.Inspection.FileFormat != "pcap-modified" || capResp.Inspection.PacketCount != 1 || capResp.Inspection.BypassCount != 1 {
+		t.Fatalf("unexpected live capture inspection: %+v", capResp.Inspection)
+	}
+	if capResp.Capture.Interface != "1-lan" || capResp.Capture.BytesCaptured != len(sampleModified) {
+		t.Fatalf("unexpected capture metadata: %+v", capResp.Capture)
+	}
+}
+
+func buildModifiedTestPCAP(ts time.Time) []byte {
+	base := buildMinimalTestPCAP(ts)
+	// Replace magic with 0xa1b2cd34 and insert 8-byte modified packet extension before Ethernet frame.
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0xa1b2cd34))
+	buf.Write(base[4:40]) // rest of global header (20B) + first 16B packet header
+	buf.Write(make([]byte, 8))
+	buf.Write(base[40:])
+	return buf.Bytes()
+}
+
 func buildMinimalTestPCAP(ts time.Time) []byte {
 	srcIP := net.ParseIP("192.168.178.42").To4()
 	dstIP := net.ParseIP("8.8.8.8").To4()

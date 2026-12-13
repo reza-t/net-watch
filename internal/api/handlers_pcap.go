@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/netwatch/netwatch/internal/fritzbox"
 	"github.com/netwatch/netwatch/internal/pcap"
 )
 
@@ -155,8 +157,135 @@ func (s *Server) handlePCAPInspections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"inspections":   items,
-		"max_upload_mb": s.cfg.PCAP.MaxUploadMB,
+		"inspections":         items,
+		"max_upload_mb":       s.cfg.PCAP.MaxUploadMB,
+		"fritzbox_configured": s.fritzbox.Status().Configured,
+	})
+}
+
+func (s *Server) handlePCAPFritzBoxInterfaces(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !s.fritzbox.Status().Configured {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"discovered": false,
+			"interfaces": fritzbox.DefaultCaptureInterfaces(),
+		})
+		return
+	}
+
+	ifaces, discovered, err := s.fritzbox.ListCaptureInterfaces(r.Context())
+	if err != nil {
+		s.logger.Warn("could not dynamically list FRITZ!Box capture interfaces; returning presets",
+			"component", "api",
+			"operation", "fritzbox_capture_interfaces",
+			"error", err.Error(),
+		)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": true,
+			"discovered": false,
+			"interfaces": fritzbox.DefaultCaptureInterfaces(),
+			"warning":    err.Error(),
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"discovered": discovered,
+		"interfaces": ifaces,
+	})
+}
+
+func (s *Server) handlePCAPFritzBoxCapture(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if !s.fritzbox.Status().Configured {
+		writeError(w, http.StatusBadRequest, "FRITZ!Box is not configured (set FRITZBOX_URL, FRITZBOX_USERNAME, FRITZBOX_PASSWORD)")
+		return
+	}
+
+	var req struct {
+		Interface       string `json:"interface"`
+		DurationSeconds int    `json:"duration_seconds"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read capture request body")
+		return
+	}
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+	}
+
+	safeIface, err := fritzbox.ValidateCaptureInterface(req.Interface)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.DurationSeconds == 0 {
+		req.DurationSeconds = 15
+	}
+	if req.DurationSeconds < 5 || req.DurationSeconds > 120 {
+		writeError(w, http.StatusBadRequest, "duration_seconds must be between 5 and 120")
+		return
+	}
+
+	maxBytes := int64(s.cfg.PCAP.MaxUploadMB) * 1024 * 1024
+	capRes, err := s.fritzbox.CapturePackets(r.Context(), safeIface, time.Duration(req.DurationSeconds)*time.Second, maxBytes)
+	if err != nil {
+		if errors.Is(err, fritzbox.ErrCaptureInProgress) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		s.logger.Warn("FRITZ!Box live capture failed",
+			"component", "api",
+			"operation", "fritzbox_capture",
+			"interface", safeIface,
+			"duration_seconds", req.DurationSeconds,
+			"error", err.Error(),
+		)
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	rawName := fmt.Sprintf("fritzbox-%s-%s.eth", safeIface, time.Now().UTC().Format("20060102-150405"))
+	filename, err := SanitizeCaptureFilename(strings.ReplaceAll(rawName, ":", "_"))
+	if err != nil {
+		filename = fmt.Sprintf("fritzbox-capture-%s.eth", time.Now().UTC().Format("20060102-150405"))
+	}
+
+	localDNSIPs := s.resolveLocalDNSIPs(r.Context())
+	detail, err := s.inspector.Inspect(r.Context(), filename, capRes.Data, localDNSIPs)
+	if err != nil {
+		s.logger.Warn("FRITZ!Box live capture failed PCAP inspection",
+			"component", "api",
+			"operation", "fritzbox_capture_inspect",
+			"interface", safeIface,
+			"bytes", capRes.BytesCaptured,
+			"error", err.Error(),
+		)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"inspection": detail.Inspection,
+		"findings":   detail.Findings,
+		"capture": map[string]any{
+			"interface":         capRes.Interface,
+			"duration_ms":       capRes.Duration.Milliseconds(),
+			"bytes_captured":    capRes.BytesCaptured,
+			"truncated_by_size": capRes.TruncatedBySize,
+		},
 	})
 }
 

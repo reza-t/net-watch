@@ -8,6 +8,8 @@
     selectedInspectionId: null,
     selectedInspectionDetail: null,
     pcapBypassOnly: false,
+    fritzCaptureLoaded: false,
+    fritzCapturing: false,
     lanAuditDetail: null,
     lanRiskFilter: "all",
     lanSearch: "",
@@ -1108,7 +1110,61 @@
   }
 
   // ---- PCAP CHECK ----
+  async function loadFritzBoxCaptureInterfaces(forceReload) {
+    if (forceReload) {
+      const refreshBtn = document.getElementById("pcap-refresh-ifaces-btn");
+      if (refreshBtn) refreshBtn.disabled = true;
+    }
+    try {
+      const data = await apiFetch("/api/pcap/fritzbox/interfaces");
+      state.fritzCaptureLoaded = true;
+
+      const pill = document.getElementById("pcap-fb-status-pill");
+      const btn = document.getElementById("pcap-capture-btn");
+      const sel = document.getElementById("pcap-capture-iface");
+      const note = document.getElementById("pcap-capture-note");
+      const prevVal = sel.value;
+
+      const ifaces = data.interfaces || [];
+      const opts = ifaces.map(
+        (iface) => `<option value="${esc(iface.id)}">${esc(iface.label || iface.id)}</option>`
+      );
+      opts.push(`<option value="__custom__">Custom interface ID…</option>`);
+      sel.innerHTML = opts.join("");
+
+      if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+        sel.value = prevVal;
+      }
+      document.getElementById("pcap-custom-iface-wrap").classList.toggle("hidden", sel.value !== "__custom__");
+
+      if (!data.configured) {
+        pill.className = "pill pill-muted";
+        pill.textContent = "FRITZ!Box Not Configured";
+        if (!state.fritzCapturing) btn.disabled = true;
+        note.textContent = "Set FRITZBOX_URL, FRITZBOX_USERNAME, and FRITZBOX_PASSWORD in your environment to enable 1-click capture.";
+      } else if (data.warning) {
+        pill.className = "pill pill-warn";
+        pill.textContent = "Preset Interfaces";
+        if (!state.fritzCapturing) btn.disabled = false;
+        note.textContent = `Could not query capture.lua dynamically (${data.warning}). You can still run capture with a preset or custom interface ID.`;
+      } else {
+        pill.className = "pill pill-ok";
+        pill.textContent = data.discovered ? "FRITZ!Box Ready (Live List)" : "FRITZ!Box Ready";
+        if (!state.fritzCapturing) btn.disabled = false;
+        note.textContent = "Uses your configured FRITZ!Box credentials to stream a timed capture in memory, inspect DNS/DoT/SNI bypasses, and load results automatically.";
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      const refreshBtn = document.getElementById("pcap-refresh-ifaces-btn");
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
   async function loadPCAPList() {
+    if (!state.fritzCaptureLoaded) {
+      loadFritzBoxCaptureInterfaces(false);
+    }
     try {
       const data = await apiFetch("/api/pcap/inspections");
       if (data.max_upload_mb) {
@@ -1406,6 +1462,79 @@
       state.pcapBypassOnly = Boolean(e.target.checked);
       if (state.selectedInspectionDetail) {
         renderPCAPDetail(state.selectedInspectionDetail);
+      }
+    });
+
+    document.getElementById("pcap-capture-iface").addEventListener("change", (e) => {
+      document.getElementById("pcap-custom-iface-wrap").classList.toggle("hidden", e.target.value !== "__custom__");
+    });
+
+    document.getElementById("pcap-refresh-ifaces-btn").addEventListener("click", () => {
+      loadFritzBoxCaptureInterfaces(true);
+    });
+
+    document.getElementById("pcap-capture-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (state.fritzCapturing) return;
+
+      const selVal = document.getElementById("pcap-capture-iface").value;
+      const customVal = document.getElementById("pcap-capture-custom-iface").value.trim();
+      const iface = selVal === "__custom__" ? customVal : selVal;
+      if (!iface) {
+        showToast("Enter a FRITZ!Box interface ID (for example 1-lan or 2-1).", "error");
+        return;
+      }
+      const durationSeconds = Number(document.getElementById("pcap-capture-duration").value || 15);
+
+      const btn = document.getElementById("pcap-capture-btn");
+      const progressEl = document.getElementById("pcap-capture-progress");
+      const origText = btn.textContent;
+      let remaining = durationSeconds;
+      let timer = null;
+
+      const updateProgress = () => {
+        progressEl.textContent =
+          remaining > 0
+            ? `Capturing live traffic from FRITZ!Box (${iface})… ${remaining}s remaining — browse or open apps on your devices now.`
+            : `Stopping FRITZ!Box capture (${iface}) and inspecting packets…`;
+      };
+
+      state.fritzCapturing = true;
+      btn.disabled = true;
+      btn.textContent = "Capturing…";
+      progressEl.classList.remove("hidden");
+      updateProgress();
+      timer = window.setInterval(() => {
+        remaining = Math.max(0, remaining - 1);
+        updateProgress();
+      }, 1000);
+
+      try {
+        const res = await apiFetch("/api/pcap/capture", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            interface: iface,
+            duration_seconds: durationSeconds,
+          }),
+        });
+        state.selectedInspectionId = res.inspection.id;
+        renderPCAPDetail(res);
+        await loadPCAPList();
+        const kb = Math.round(((res.capture && res.capture.bytes_captured) || 0) / 1024);
+        const truncNote = res.capture && res.capture.truncated_by_size ? " (capped at max upload size)" : "";
+        showToast(
+          `Captured ${kb} KB (${res.inspection.packet_count} pkts)${truncNote}: ${res.inspection.total_findings} finding(s), ${res.inspection.bypass_count} suspected bypass(es).`,
+          res.inspection.bypass_count > 0 ? "error" : "ok"
+        );
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        if (timer) window.clearInterval(timer);
+        state.fritzCapturing = false;
+        btn.disabled = false;
+        btn.textContent = origText;
+        progressEl.classList.add("hidden");
       }
     });
 

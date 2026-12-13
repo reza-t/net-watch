@@ -86,6 +86,8 @@ func NewServer(
 	mux.HandleFunc("/api/pcap/inspect", s.handlePCAPInspect)
 	mux.HandleFunc("/api/pcap/inspections", s.handlePCAPInspections)
 	mux.HandleFunc("/api/pcap/inspections/", s.handlePCAPInspectionByID)
+	mux.HandleFunc("/api/pcap/fritzbox/interfaces", s.handlePCAPFritzBoxInterfaces)
+	mux.HandleFunc("/api/pcap/capture", s.handlePCAPFritzBoxCapture)
 
 	fileServer := http.FileServer(http.FS(staticFS))
 	mux.Handle("/", ensureCSRFCookieOnRoot(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

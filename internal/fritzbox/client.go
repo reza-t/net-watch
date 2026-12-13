@@ -35,16 +35,19 @@ type Status struct {
 	LastError       string    `json:"last_error,omitempty"`
 }
 
-// Service polls a FRITZ!Box router over read-only TR-064 / UPnP SOAP actions.
+// Service polls a FRITZ!Box router over read-only TR-064 / UPnP SOAP actions
+// and can optionally run timed live packet captures via FRITZ!OS capture_notimeout.
 type Service struct {
-	store  *store.Store
-	cfg    config.FritzBoxConfig
-	client *http.Client
-	logger *slog.Logger
+	store        *store.Store
+	cfg          config.FritzBoxConfig
+	client       *http.Client
+	streamClient *http.Client
+	logger       *slog.Logger
 
-	syncMu   sync.Mutex
-	statusMu sync.RWMutex
-	status   Status
+	syncMu    sync.Mutex
+	captureMu sync.Mutex
+	statusMu  sync.RWMutex
+	status    Status
 }
 
 // NewService constructs a FRITZ!Box TR-064 audit service.
@@ -58,10 +61,11 @@ func NewService(st *store.Store, cfg config.FritzBoxConfig, logger *slog.Logger)
 		},
 	}
 	return &Service{
-		store:  st,
-		cfg:    cfg,
-		client: &http.Client{Timeout: 10 * time.Second, Transport: tr},
-		logger: logger,
+		store:        st,
+		cfg:          cfg,
+		client:       &http.Client{Timeout: 10 * time.Second, Transport: tr},
+		streamClient: &http.Client{Transport: tr},
+		logger:       logger,
 		status: Status{
 			Configured: strings.TrimSpace(cfg.URL) != "",
 			URL:        config.RedactURL(cfg.URL),
